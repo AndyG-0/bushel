@@ -1,0 +1,32 @@
+---
+- name: "Delete unavailable Xcode simulator runtimes and devices"
+  ansible.builtin.command: "xcrun simctl delete unavailable"
+  register: simctl_result
+  changed_when: simctl_result.rc == 0
+  failed_when: false
+  when: xcode_delete_unavailable_simulators and not dry_run
+
+- name: "Purge Xcode DerivedData"
+  ansible.builtin.file:
+    path: "{{ user_home }}/Library/Developer/Xcode/DerivedData"
+    state: absent
+  when: xcode_purge_derived_data and not dry_run
+
+- name: "Recreate empty Xcode DerivedData folder"
+  ansible.builtin.file:
+    path: "{{ user_home }}/Library/Developer/Xcode/DerivedData"
+    state: directory
+    mode: '0755'
+  when: xcode_purge_derived_data and not dry_run
+
+- name: "Purge CoreSimulator Caches"
+  ansible.builtin.file:
+    path: "{{ user_home }}/Library/Developer/CoreSimulator/Caches"
+    state: absent
+  when: xcode_purge_simulator_caches and not dry_run
+
+- name: "Purge iOS Device Support caches"
+  ansible.builtin.file:
+    path: "{{ user_home }}/Library/Developer/Xcode/iOS DeviceSupport"
+    state: absent
+  when: xcode_purge_ios_device_support and not dry_run

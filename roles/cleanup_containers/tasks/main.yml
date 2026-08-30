@@ -1,0 +1,57 @@
+---
+- name: "Check if Podman is installed"
+  ansible.builtin.command: "which podman"
+  register: podman_check
+  changed_when: false
+  failed_when: false
+
+- name: "Manage and clean Podman resources"
+  when: podman_check.rc == 0
+  block:
+    - name: "Check Podman machine status"
+      ansible.builtin.command: "podman machine list --format '{{ '{{' }}.Name{{ '}}' }} {{ '{{' }}.Running{{ '}}' }}'"
+      register: podman_machines
+      changed_when: false
+      failed_when: false
+
+    - name: "Determine if Podman machine needs starting"
+      ansible.builtin.set_fact:
+        podman_machine_was_stopped: "{{ podman_machines.stdout is search('false') or podman_machines.stdout == '' }}"
+        podman_machine_exists: "{{ podman_machines.stdout != '' }}"
+
+    - name: "Start Podman machine temporarily if stopped"
+      ansible.builtin.command: "podman machine start"
+      when: podman_machine_exists and podman_machine_was_stopped and podman_start_machine_if_stopped and not dry_run
+      register: podman_start_result
+      failed_when: false
+
+    - name: "Run Podman system prune (containers, images, volumes)"
+      ansible.builtin.command: "podman system prune -a --volumes -f"
+      register: podman_prune_result
+      changed_when: "'Total reclaimed space' in podman_prune_result.stdout or podman_prune_result.rc == 0"
+      failed_when: false
+      when: podman_prune_all and not dry_run
+
+    - name: "Stop Podman machine if it was started solely for cleanup"
+      ansible.builtin.command: "podman machine stop"
+      when: podman_machine_exists and podman_machine_was_stopped and podman_start_machine_if_stopped and not dry_run
+      failed_when: false
+
+- name: "Purge local container cache directory"
+  ansible.builtin.file:
+    path: "{{ user_home }}/.local/share/containers/cache"
+    state: absent
+  when: purge_container_cache_dirs and not dry_run
+
+- name: "Check if Docker daemon is running"
+  ansible.builtin.command: "docker info"
+  register: docker_info_check
+  changed_when: false
+  failed_when: false
+
+- name: "Run Docker system prune if Docker daemon is active"
+  ansible.builtin.command: "docker system prune -a --volumes -f"
+  register: docker_prune_result
+  changed_when: "'Total reclaimed space' in docker_prune_result.stdout"
+  failed_when: false
+  when: docker_info_check.rc == 0 and docker_prune_all and not dry_run

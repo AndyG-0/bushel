@@ -1,0 +1,9 @@
+---
+- name: "macOS Daily Cleanup LaunchAgent Scheduler"
+  hosts: macbook
+  gather_facts: false
+  vars_files:
+    - ../group_vars/all.yml
+  roles:
+    - role: schedule_daemon
+      tags: [schedule, daemon, launchagent]

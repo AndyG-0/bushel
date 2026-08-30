@@ -1,0 +1,25 @@
+---
+- name: "Update Homebrew formula repositories"
+  community.general.homebrew:
+    update_homebrew: true
+  register: brew_update_result
+  failed_when: false
+
+- name: "Upgrade all Homebrew formulas and casks"
+  community.general.homebrew:
+    upgrade_all: true
+  register: brew_upgrade_result
+  failed_when: false
+
+- name: "Remove orphaned Homebrew dependencies (brew autoremove)"
+  ansible.builtin.command: "brew autoremove"
+  register: brew_autoremove_result
+  changed_when: "'Uninstalling' in brew_autoremove_result.stdout"
+  failed_when: false
+
+- name: "Run Homebrew cleanup (brew cleanup -s --prune=all)"
+  ansible.builtin.command: "brew cleanup --prune=all -s"
+  register: brew_cleanup_result
+  changed_when: "'Pruned' in brew_cleanup_result.stdout or brew_cleanup_result.rc == 0"
+  failed_when: false
+  when: homebrew_cleanup_prune_all

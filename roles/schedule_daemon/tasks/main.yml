@@ -1,0 +1,26 @@
+---
+- name: "Ensure LaunchAgents and Logs directories exist"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - "{{ user_home }}/Library/LaunchAgents"
+    - "{{ user_home }}/Library/Logs/mac-os-setup"
+
+- name: "Render LaunchAgent plist for daily cleanup"
+  ansible.builtin.template:
+    src: "templates/io.bushel.maintenance.plist.j2"
+    dest: "{{ user_home }}/Library/LaunchAgents/io.bushel.maintenance.plist"
+    mode: '0644'
+
+- name: "Unload existing LaunchAgent if loaded"
+  ansible.builtin.command: "launchctl unload {{ user_home }}/Library/LaunchAgents/io.bushel.maintenance.plist"
+  register: unload_result
+  failed_when: false
+  changed_when: false
+
+- name: "Load and activate daily LaunchAgent"
+  ansible.builtin.command: "launchctl load {{ user_home }}/Library/LaunchAgents/io.bushel.maintenance.plist"
+  register: load_result
+  changed_when: load_result.rc == 0

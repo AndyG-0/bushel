@@ -1,0 +1,53 @@
+---
+- name: "Find application updater cache directories"
+  ansible.builtin.find:
+    paths: "{{ user_home }}/Library/Caches"
+    patterns:
+      - "*-updater"
+      - "*updater*"
+    file_type: directory
+  register: updater_caches
+  when: clean_app_updater_caches
+
+- name: "Purge application updater caches"
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ updater_caches.files | default([]) }}"
+  when: clean_app_updater_caches and not dry_run
+  failed_when: false
+
+- name: "Purge web browser disk caches"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ user_home }}/Library/Caches/Chromium"
+    - "{{ user_home }}/Library/Caches/Google/Chrome/Default/Cache"
+    - "{{ user_home }}/Library/Caches/Google/Chrome/Default/Code Cache"
+    - "{{ user_home }}/Library/Caches/Microsoft Edge/Default/Cache"
+    - "{{ user_home }}/Library/Caches/Microsoft Edge/Default/Code Cache"
+  when: clean_browser_caches and not dry_run
+  failed_when: false
+
+- name: "Purge Claude desktop transient web & GPU caches"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ user_home }}/Library/Application Support/Claude/Cache"
+    - "{{ user_home }}/Library/Application Support/Claude/DawnGraphiteCache"
+    - "{{ user_home }}/Library/Application Support/Claude/DawnWebGPUCache"
+    - "{{ user_home }}/Library/Application Support/Claude/GPUCache"
+  when: clean_claude_caches and not dry_run
+  failed_when: false
+
+- name: "Purge node-gyp and typescript compiler caches"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ user_home }}/Library/Caches/node-gyp"
+    - "{{ user_home }}/Library/Caches/typescript"
+  when: not dry_run
+  failed_when: false

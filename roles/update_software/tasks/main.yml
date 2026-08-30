@@ -1,0 +1,13 @@
+---
+- name: "Check if pipx is installed"
+  ansible.builtin.command: "which pipx"
+  register: pipx_check
+  changed_when: false
+  failed_when: false
+
+- name: "Upgrade all globally installed pipx packages"
+  ansible.builtin.command: "pipx upgrade-all"
+  register: pipx_upgrade_result
+  changed_when: "'upgraded' in pipx_upgrade_result.stdout"
+  failed_when: false
+  when: pipx_check.rc == 0 and update_pipx

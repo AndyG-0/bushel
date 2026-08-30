@@ -1,0 +1,38 @@
+---
+- name: "macOS Disk Space Reclamation & Cleanup"
+  hosts: macbook
+  gather_facts: false
+  vars_files:
+    - ../group_vars/all.yml
+  roles:
+    - role: cleanup_lume
+      tags: [lume, cleanup]
+      when: cleanup_lume_enabled | default(true)
+
+    - role: cleanup_containers
+      tags: [containers, podman, docker, cleanup]
+      when: cleanup_containers_enabled | default(true)
+
+    - role: cleanup_xcode
+      tags: [xcode, developer, cleanup]
+      when: cleanup_xcode_enabled | default(true)
+
+    - role: cleanup_dev_caches
+      tags: [dev, caches, cleanup]
+      when: cleanup_dev_caches_enabled | default(true)
+
+    - role: cleanup_tmp
+      tags: [tmp, temp, cleanup]
+      when: cleanup_tmp_enabled | default(true)
+
+    - role: cleanup_app_caches
+      tags: [apps, browsers, cleanup]
+      when: cleanup_app_caches_enabled | default(true)
+
+    - role: cleanup_system
+      tags: [system, logs, trash, cleanup]
+      when: cleanup_system_enabled | default(true)
+
+    - role: report_generator
+      tags: [report, cleanup]
+      when: generate_report_enabled | default(true)

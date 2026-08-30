@@ -1,0 +1,26 @@
+---
+- name: "Empty User Trash"
+  ansible.builtin.command: "osascript -e 'tell application \"Finder\" to empty trash'"
+  register: empty_trash_cmd
+  failed_when: false
+  changed_when: empty_trash_cmd.rc == 0
+  when: clean_user_trash and not dry_run
+
+- name: "Find user log files older than {{ log_retention_days }} days"
+  ansible.builtin.find:
+    paths:
+      - "{{ user_home }}/Library/Logs"
+      - "{{ user_home }}/Library/Logs/DiagnosticReports"
+    age: "{{ log_retention_days }}d"
+    recurse: true
+    file_type: file
+  register: old_user_logs
+  when: clean_user_logs
+
+- name: "Remove old user log files"
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ old_user_logs.files | default([]) }}"
+  when: clean_user_logs and not dry_run
+  failed_when: false

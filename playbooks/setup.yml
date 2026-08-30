@@ -1,0 +1,15 @@
+---
+- name: "macOS System Bootstrap & Setup"
+  hosts: macbook
+  gather_facts: false
+  vars_files:
+    - ../group_vars/all.yml
+  tasks:
+    - name: "Verify Homebrew installation"
+      ansible.builtin.command: "brew --version"
+      register: brew_version
+      changed_when: false
+
+    - name: "Display Homebrew version"
+      ansible.builtin.debug:
+        msg: "{{ brew_version.stdout_lines[0] | default('Homebrew installed') }}"

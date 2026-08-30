@@ -1,0 +1,79 @@
+---
+# Python Caches (uv, pip, pre-commit)
+- name: "Clean uv cache"
+  ansible.builtin.command: "uv cache clean --force --no-progress"
+  register: uv_clean
+  changed_when: uv_clean.rc == 0
+  failed_when: false
+  when: clean_uv_cache and not dry_run
+
+- name: "Clean pip cache"
+  ansible.builtin.command: "pip3 cache purge"
+  register: pip_clean
+  changed_when: pip_clean.rc == 0
+  failed_when: false
+  when: clean_pip_cache and not dry_run
+
+- name: "Purge pre-commit cache"
+  ansible.builtin.file:
+    path: "{{ user_home }}/.cache/pre-commit"
+    state: absent
+  when: clean_pre_commit_cache and not dry_run
+
+# Node & JavaScript Caches (npm, pnpm, yarn)
+- name: "Clean npm cache"
+  ansible.builtin.command: "npm cache clean --force"
+  register: npm_clean
+  changed_when: npm_clean.rc == 0
+  failed_when: false
+  when: clean_npm_cache and not dry_run
+
+- name: "Prune pnpm store"
+  ansible.builtin.command: "pnpm store prune"
+  register: pnpm_clean
+  changed_when: pnpm_clean.rc == 0
+  failed_when: false
+  when: clean_pnpm_store and not dry_run
+
+- name: "Clean yarn cache"
+  ansible.builtin.command: "yarn cache clean"
+  register: yarn_clean
+  changed_when: yarn_clean.rc == 0
+  failed_when: false
+  when: clean_yarn_cache and not dry_run
+
+# JVM / Gradle Caches
+- name: "Purge Gradle caches"
+  ansible.builtin.file:
+    path: "{{ user_home }}/.gradle/caches"
+    state: absent
+  when: clean_gradle_cache and not dry_run
+
+# Rust / Cargo Caches
+- name: "Purge Cargo registry and git checkout caches"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ user_home }}/.cargo/registry/cache"
+    - "{{ user_home }}/.cargo/git/checkouts"
+  when: clean_cargo_cache and not dry_run
+
+# Go Caches
+- name: "Clean Go module and build cache"
+  ansible.builtin.command: "go clean -cache -modcache -testcache"
+  register: go_clean
+  changed_when: go_clean.rc == 0
+  failed_when: false
+  when: clean_go_cache and not dry_run
+
+# Browser Automation (Playwright / Puppeteer)
+- name: "Clean Playwright & Puppeteer cache directories"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ user_home }}/Library/Caches/ms-playwright"
+    - "{{ user_home }}/Library/Caches/ms-playwright-go"
+    - "{{ user_home }}/.cache/puppeteer"
+  when: clean_playwright_browsers and not dry_run

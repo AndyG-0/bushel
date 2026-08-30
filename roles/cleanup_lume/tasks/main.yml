@@ -1,0 +1,35 @@
+---
+- name: "Check for Lume directory ({{ user_home }}/.lume)"
+  ansible.builtin.stat:
+    path: "{{ user_home }}/.lume"
+  register: lume_dir_stat
+
+- name: "Measure Lume storage size"
+  ansible.builtin.command: "du -sh '{{ user_home }}/.lume'"
+  register: lume_size_cmd
+  when: lume_dir_stat.stat.exists
+  changed_when: false
+  failed_when: false
+
+- name: "Display Lume storage to reclaim"
+  ansible.builtin.debug:
+    msg: "Found leftover Lume data: {{ lume_size_cmd.stdout | default('N/A') }}. Scheduled for complete removal."
+  when: lume_dir_stat.stat.exists
+
+- name: "Purge ~/.lume directory"
+  ansible.builtin.file:
+    path: "{{ user_home }}/.lume"
+    state: absent
+  when: lume_dir_stat.stat.exists and not dry_run
+
+- name: "Purge Lume cache in ~/Library/Caches/lume"
+  ansible.builtin.file:
+    path: "{{ user_home }}/Library/Caches/lume"
+    state: absent
+  when: not dry_run
+
+- name: "Purge Lume storage in ~/Library/HTTPStorages/lume"
+  ansible.builtin.file:
+    path: "{{ user_home }}/Library/HTTPStorages/lume"
+    state: absent
+  when: not dry_run

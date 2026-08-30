@@ -1,0 +1,81 @@
+---
+# ==============================================================================
+# Global Configuration & Safety Flags
+# ==============================================================================
+dry_run: false
+user_home: "{{ lookup('env', 'HOME') }}"
+reports_dir: "{{ user_home }}/.mac-os-setup/reports"
+report_retention_days: 5
+large_file_threshold_mb: 100
+
+# ==============================================================================
+# Role Toggles
+# ==============================================================================
+cleanup_lume_enabled: true
+cleanup_containers_enabled: true
+cleanup_xcode_enabled: true
+cleanup_dev_caches_enabled: true
+cleanup_tmp_enabled: true
+cleanup_app_caches_enabled: true
+cleanup_system_enabled: true
+generate_report_enabled: true
+schedule_daily_hour: 9
+schedule_daily_minute: 0
+
+# ==============================================================================
+# Container Cleanup Settings (Podman & Docker)
+# ==============================================================================
+podman_prune_all: true                # podman system prune -a --volumes -f
+podman_start_machine_if_stopped: true # Briefly starts podman VM if stopped to prune
+docker_prune_all: true                # docker system prune -a --volumes -f (if docker daemon running)
+purge_container_cache_dirs: true      # ~/.local/share/containers/cache
+
+# ==============================================================================
+# Xcode & Simulators Settings
+# ==============================================================================
+xcode_purge_derived_data: true
+xcode_purge_simulator_caches: true
+xcode_delete_unavailable_simulators: true
+xcode_purge_ios_device_support: true
+
+# ==============================================================================
+# Dev Caches Retention & Cleanup Settings
+# ==============================================================================
+clean_uv_cache: true
+clean_pip_cache: true
+clean_npm_cache: true
+clean_pnpm_store: true
+clean_yarn_cache: true
+clean_gradle_cache: true
+clean_cargo_cache: true
+clean_go_cache: true
+clean_pre_commit_cache: true
+clean_playwright_browsers: true
+
+# ==============================================================================
+# Safe Temporary Directories (/tmp, $TMPDIR, ~/tmp)
+# ==============================================================================
+tmp_retention_days: 3
+clean_test_artifacts: true
+
+# ==============================================================================
+# Transient App & Browser Caches
+# ==============================================================================
+clean_browser_caches: true            # Chromium, Chrome, Edge ~/Library/Caches
+clean_app_updater_caches: true        # *-updater in ~/Library/Caches
+clean_claude_caches: true             # ~/Library/Application Support/Claude/Cache, WebGPU, etc.
+
+# ==============================================================================
+# System Cleanup Settings
+# ==============================================================================
+clean_user_trash: true
+clean_user_logs: true
+log_retention_days: 7
+clean_diagnostic_reports: true
+
+# ==============================================================================
+# Software Maintenance Settings
+# ==============================================================================
+update_homebrew: true
+homebrew_cleanup_prune_all: true
+update_pipx: true

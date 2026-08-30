@@ -1,0 +1,40 @@
+---
+- name: "Find test artifact directories in $TMPDIR (pytest, tilora, xcresults)"
+  ansible.builtin.find:
+    paths: "{{ lookup('env', 'TMPDIR') | default('/tmp', true) }}"
+    patterns:
+      - "pytest*"
+      - "tilora-e2e-*"
+      - "ResultBundle_*.xcresult"
+      - "TemporaryDirectory.*"
+      - "node-compile-cache"
+      - "playwright-transform-*"
+    file_type: any
+    age: "{{ tmp_retention_days }}d"
+  register: tmp_test_artifacts
+  when: clean_test_artifacts
+
+- name: "Remove stale test artifact folders in $TMPDIR"
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ tmp_test_artifacts.files | default([]) }}"
+  when: clean_test_artifacts and not dry_run
+  failed_when: false
+
+- name: "Find old files in ~/tmp older than {{ tmp_retention_days }} days"
+  ansible.builtin.find:
+    paths: "{{ user_home }}/tmp"
+    age: "{{ tmp_retention_days }}d"
+    recurse: false
+    file_type: any
+  register: user_tmp_files
+  failed_when: false
+
+- name: "Remove old files in ~/tmp"
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ user_tmp_files.files | default([]) }}"
+  when: not dry_run and user_tmp_files.files is defined
+  failed_when: false
