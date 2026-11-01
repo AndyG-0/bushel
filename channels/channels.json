@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-10-31T16:00:00Z",
+  "repository": "https://github.com/AndyG-0/bushel",
+  "default_channel": "stable",
+  "channels": {
+    "stable": {
+      "tag": "v1.0.0",
+      "description": "Production-verified stable release channel for daily macOS provisioning and maintenance.",
+      "notes": "Includes full MacBook blueprint setup, CLI/GUI parity, Homebrew auto-update, and safe cleanup."
+    },
+    "test": {
+      "tag": "v1.1.0-rc.1",
+      "description": "Pre-release staging and testing channel for upcoming roles and CLI/GUI enhancements.",
+      "notes": "Release candidate build verified by CI."
+    },
+    "edge": {
+      "tag": "v1.1.0-edge",
+      "description": "Bleeding-edge channel tracking latest features and experimental packages.",
+      "notes": "Tracks latest automated tag."
+    }
+  }
+}

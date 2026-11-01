@@ -1,3 +1,4 @@
 ---
+- import_playbook: setup.yml
 - import_playbook: cleanup.yml
 - import_playbook: update.yml

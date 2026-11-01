@@ -6,8 +6,17 @@
     - ../group_vars/all.yml
   roles:
     - role: update_brew
-      tags: [brew, packages, update]
+      tags: [brew, casks, packages, update]
       when: update_homebrew | default(true)
 
+    - role: update_mas
+      tags: [mas, appstore, update]
+      when: update_mas | default(true)
+
     - role: update_software
-      tags: [software, pipx, update]
+      tags: [software, apps, devtools, pipx, npm, pnpm, uv, gh, msupdate, update]
+      when: (update_dev_tools | default(true)) or (update_microsoft_apps | default(true))
+
+    - role: update_system
+      tags: [system, macos, update]
+      when: update_system_software | default(false)

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Git Pre-Commit Hook: Blocks secrets, personal paths, and temporary files
+set -e
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT" || exit 1
+
+echo "🔒 Running Bushel pre-commit security & hygiene check..."
+python3 scripts/check_sensitive.py --staged

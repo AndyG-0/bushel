@@ -1,13 +1,109 @@
 ---
+# ==============================================================================
+# Python pipx Global Packages
+# ==============================================================================
 - name: "Check if pipx is installed"
   ansible.builtin.command: "which pipx"
   register: pipx_check
   changed_when: false
   failed_when: false
+  tags: [pipx, devtools, software, update]
 
 - name: "Upgrade all globally installed pipx packages"
   ansible.builtin.command: "pipx upgrade-all"
   register: pipx_upgrade_result
-  changed_when: "'upgraded' in pipx_upgrade_result.stdout"
+  changed_when: "'upgraded' in (pipx_upgrade_result.stdout | default(''))"
   failed_when: false
-  when: pipx_check.rc == 0 and update_pipx
+  when: pipx_check.rc == 0 and (update_pipx | default(true))
+  tags: [pipx, devtools, software, update]
+
+# ==============================================================================
+# Astral uv Tool Packages
+# ==============================================================================
+- name: "Check if uv is installed"
+  ansible.builtin.command: "which uv"
+  register: uv_check
+  changed_when: false
+  failed_when: false
+  tags: [uv, devtools, software, update]
+
+- name: "Upgrade all uv installed tools"
+  ansible.builtin.command: "uv tool upgrade --all"
+  register: uv_upgrade_result
+  changed_when: "'Upgraded' in (uv_upgrade_result.stdout | default('')) or 'Updated' in (uv_upgrade_result.stdout | default(''))"
+  failed_when: false
+  when: uv_check.rc == 0 and (update_uv_tools | default(true))
+  tags: [uv, devtools, software, update]
+
+# ==============================================================================
+# Node.js npm Global Packages
+# ==============================================================================
+- name: "Check if npm is installed"
+  ansible.builtin.command: "which npm"
+  register: npm_check
+  changed_when: false
+  failed_when: false
+  tags: [npm, devtools, software, update]
+
+- name: "Upgrade all global npm packages"
+  ansible.builtin.command: "npm update -g"
+  register: npm_upgrade_result
+  changed_when: "(npm_upgrade_result.stdout | default('')) != '' or (npm_upgrade_result.stderr | default('')) != ''"
+  failed_when: false
+  when: npm_check.rc == 0 and (update_npm_global | default(true))
+  tags: [npm, devtools, software, update]
+
+# ==============================================================================
+# Node.js pnpm Global Packages
+# ==============================================================================
+- name: "Check if pnpm is installed"
+  ansible.builtin.command: "which pnpm"
+  register: pnpm_check
+  changed_when: false
+  failed_when: false
+  tags: [pnpm, devtools, software, update]
+
+- name: "Upgrade all global pnpm packages"
+  ansible.builtin.command: "pnpm update -g"
+  register: pnpm_upgrade_result
+  changed_when: "'Packages:' in (pnpm_upgrade_result.stdout | default(''))"
+  failed_when: false
+  when: pnpm_check.rc == 0 and (update_pnpm_global | default(true))
+  tags: [pnpm, devtools, software, update]
+
+# ==============================================================================
+# GitHub CLI Extensions
+# ==============================================================================
+- name: "Check if gh is installed"
+  ansible.builtin.command: "which gh"
+  register: gh_check
+  changed_when: false
+  failed_when: false
+  tags: [gh, devtools, software, update]
+
+- name: "Upgrade all GitHub CLI extensions"
+  ansible.builtin.command: "gh extension upgrade --all"
+  register: gh_upgrade_result
+  changed_when: "'Upgraded' in (gh_upgrade_result.stdout | default(''))"
+  failed_when: false
+  when: gh_check.rc == 0 and (update_gh_extensions | default(true))
+  tags: [gh, devtools, software, update]
+
+# ==============================================================================
+# Standalone Applications: Microsoft AutoUpdate (MAU)
+# ==============================================================================
+- name: "Check if Microsoft AutoUpdate CLI exists"
+  ansible.builtin.stat:
+    path: "/Library/Application Support/Microsoft/MAU2.0/Microsoft AutoUpdate.app/Contents/MacOS/msupdate"
+  register: msupdate_stat
+  tags: [msupdate, apps, software, update]
+
+- name: "Run Microsoft AutoUpdate for installed Microsoft apps"
+  ansible.builtin.command: >
+    "/Library/Application Support/Microsoft/MAU2.0/Microsoft AutoUpdate.app/Contents/MacOS/msupdate" --install --wait 15
+  register: msupdate_result
+  changed_when: "'Updates installed' in (msupdate_result.stdout | default(''))"
+  failed_when: false
+  when: msupdate_stat.stat.exists and (update_microsoft_apps | default(true))
+  tags: [msupdate, apps, software, update]
+

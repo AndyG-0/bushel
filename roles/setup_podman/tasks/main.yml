@@ -1,0 +1,36 @@
+---
+- name: "Check if Podman binary is already installed"
+  ansible.builtin.command: "which podman"
+  register: podman_check
+  failed_when: false
+  changed_when: false
+
+- name: "Install Podman via Homebrew if missing (state: present only)"
+  community.general.homebrew:
+    name: podman
+    state: present
+    update_homebrew: false
+  failed_when: false
+  when: podman_check.rc != 0 and not (dry_run | default(false))
+
+- name: "Ensure docker->podman alias is configured in ~/.zshrc.d/aliases.sh"
+  ansible.builtin.lineinfile:
+    path: "{{ user_home }}/.zshrc.d/aliases.sh"
+    line: 'alias docker="podman"'
+    create: true
+    mode: '0644'
+  when: not (dry_run | default(false))
+
+- name: "Check existing Podman machines"
+  ansible.builtin.command: "podman machine list --format json"
+  register: podman_machines
+  failed_when: false
+  changed_when: false
+
+- name: "Initialize default Podman machine if none exists"
+  ansible.builtin.command: "podman machine init"
+  failed_when: false
+  when:
+    - not (dry_run | default(false))
+    - podman_machines.rc == 0
+    - (podman_machines.stdout | trim == '[]' or podman_machines.stdout | trim == '')

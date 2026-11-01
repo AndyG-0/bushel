@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint & Static Analysis
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Security & Sensitive Data Check
+        run: |
+          python3 scripts/check_sensitive.py --all
+
+      - name: Python Syntax & Bytecode Compilation
+        run: |
+          python3 -m py_compile cli/*.py gui/*.py scripts/generate_html_report.py scripts/check_sensitive.py tests/*.py
+
+      - name: Validate channels.json Schema
+        run: |
+          python3 -c '
+          import json
+          with open("channels/channels.json") as f:
+              data = json.load(f)
+          for ch in ("stable", "test", "edge"):
+              assert ch in data["channels"], f"Missing channel {ch}"
+              assert data["channels"][ch].get("tag"), f"Missing tag for {ch}"
+          '
+
+      - name: Lint Python with Flake8
+        run: |
+          pip install flake8
+          # Stop build if there are Python syntax errors or undefined names
+          flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics --exclude=.git,__pycache__,build,dist
+          # Exit-zero treats style warnings as informational
+          flake8 . --count --exit-zero --max-complexity=15 --max-line-length=140 --statistics --exclude=.git,__pycache__,build,dist
+
+      - name: ShellCheck Bash Scripts
+        uses: ludeeus/action-shellcheck@master
+        with:
+          scandir: '.'
+          ignore_paths: '.git .ansible'
+
+      - name: Lint YAML Files
+        run: |
+          pip install yamllint
+          yamllint -d "{extends: default, rules: {line-length: {max: 200}, truthy: disable, comments: disable, indentation: {spaces: 2, indent-sequences: whatever}}}" playbooks/ roles/ group_vars/ requirements.yml .github/workflows/
+
+  test:
+    name: Test Suite (Python ${{ matrix.python-version }} on ${{ matrix.os }})
+    needs: lint
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install Ansible & Dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          pip install ansible-core
+          ansible-galaxy collection install -r requirements.yml
+
+      - name: Install Ansible & Dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          pip3 install ansible-core
+          ansible-galaxy collection install -r requirements.yml
+
+      - name: Validate Ansible Playbook Syntax
+        run: |
+          ansible-playbook playbooks/cleanup.yml --syntax-check
+          ansible-playbook playbooks/update.yml --syntax-check
+          ansible-playbook playbooks/schedule.yml --syntax-check
+          ansible-playbook playbooks/setup.yml --syntax-check
+          ansible-playbook playbooks/site.yml --syntax-check
+
+      - name: Validate Shell Script Syntax
+        run: |
+          bash -n bushel
+          bash -n scripts/bootstrap.sh
+          bash -n scripts/run_cleanup.sh
+
+      - name: Run Test Suite
+        run: |
+          python3 -m unittest discover -s tests -v

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>macOS Setup Release Channels</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0f172a; color: #f8fafc; max-width: 720px; margin: 40px auto; padding: 20px; }
+    h1 { color: #38bdf8; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    code { background: #0f172a; padding: 3px 6px; border-radius: 4px; color: #a7f3d0; }
+    a { color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <h1>🍎 macOS Setup Release Channels</h1>
+  <p>Channel manifest endpoint: <a href="./channels.json"><code>channels.json</code></a></p>
+  <div id="channels">Loading channels...</div>
+  <script>
+    fetch('./channels.json')
+      .then(r => r.json())
+      .then(data => {
+        const container = document.getElementById('channels');
+        container.innerHTML = Object.entries(data.channels).map(([name, info]) => `
+          <div class="card">
+            <h3>Channel: <code>${name}</code> &rarr; Tag: <code>${info.tag}</code></h3>
+            <p>${info.description}</p>
+          </div>
+        `).join('');
+      });
+  </script>
+</body>
+</html>

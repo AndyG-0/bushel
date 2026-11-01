@@ -1,0 +1,20 @@
+---
+- name: "Check if Homebrew is installed"
+  ansible.builtin.command: "which brew"
+  register: brew_check
+  failed_when: false
+  changed_when: false
+
+- name: "Install Homebrew non-interactively if missing"
+  ansible.builtin.shell: |
+    NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+  when: brew_check.rc != 0 and not (dry_run | default(false))
+
+- name: "Install core CLI formulas via Homebrew (state: present only; Brew manages updates)"
+  community.general.homebrew:
+    name: "{{ core_brew_formulas }}"
+    state: present
+    update_homebrew: false
+  register: core_brew_install
+  failed_when: false
+  when: not (dry_run | default(false))

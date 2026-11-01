@@ -1,0 +1,10 @@
+---
+- name: "Install enabled optional Homebrew Casks (state: present only; Brew manages updates)"
+  community.general.homebrew_cask:
+    name: "{{ item }}"
+    state: present
+  loop: "{{ optional_packages_enabled | default([]) }}"
+  failed_when: false
+  when:
+    - not (dry_run | default(false))
+    - (optional_packages_enabled | default([]) | length) > 0

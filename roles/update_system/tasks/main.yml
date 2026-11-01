@@ -1,0 +1,21 @@
+---
+# ==============================================================================
+# macOS Apple System Software & Security Updates
+# ==============================================================================
+- name: "Check for available macOS system updates"
+  ansible.builtin.command: "softwareupdate -l"
+  register: softwareupdate_check
+  changed_when: false
+  failed_when: false
+
+- name: "Display available macOS system updates"
+  ansible.builtin.debug:
+    msg: "{{ softwareupdate_check.stdout_lines | default(['No system updates available']) }}"
+  when: "'No new software available' not in softwareupdate_check.stdout"
+
+- name: "Install available macOS system updates"
+  ansible.builtin.command: "softwareupdate -ia --agree-to-license"
+  register: softwareupdate_install
+  changed_when: "'Downloaded' in softwareupdate_install.stdout or 'Installed' in softwareupdate_install.stdout"
+  failed_when: false
+  when: (update_system_software | default(false)) and ('No new software available' not in softwareupdate_check.stdout)

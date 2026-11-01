@@ -24,13 +24,14 @@ def format_bytes(size_bytes):
     return f"{size:.2f} {units[i]}"
 
 def get_folder_size_fast(path):
-    if not os.path.exists(path):
+    if not os.path.exists(path) or os.path.islink(path):
         return 0
     try:
-        res = subprocess.run(["du", "-sk", "-d", "0", path], capture_output=True, text=True, timeout=2)
-        if res.returncode == 0 and res.stdout:
-            kb = int(res.stdout.split()[0])
-            return kb * 1024
+        res = subprocess.run(["du", "-sk", path], capture_output=True, text=True, timeout=2)
+        for line in reversed(res.stdout.splitlines()):
+            parts = line.strip().split()
+            if parts and parts[0].isdigit():
+                return int(parts[0]) * 1024
     except Exception:
         pass
     return 0

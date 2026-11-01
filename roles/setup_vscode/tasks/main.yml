@@ -1,0 +1,46 @@
+---
+- name: "Check if Visual Studio Code app exists"
+  ansible.builtin.stat:
+    path: "/Applications/Visual Studio Code.app"
+  register: vscode_app_stat
+
+- name: "Install Visual Studio Code via Homebrew Cask if missing (state: present only)"
+  community.general.homebrew_cask:
+    name: visual-studio-code
+    state: present
+  failed_when: false
+  when: (not vscode_app_stat.stat.exists) and not (dry_run | default(false))
+
+- name: "Ensure ~/.local/bin directory exists for code CLI symlink"
+  ansible.builtin.file:
+    path: "{{ user_home }}/.local/bin"
+    state: directory
+    mode: '0755'
+  when: not (dry_run | default(false))
+
+- name: "Link VS Code CLI binary into ~/.local/bin/code if app is installed"
+  ansible.builtin.file:
+    src: "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+    dest: "{{ user_home }}/.local/bin/code"
+    state: link
+    force: true
+  failed_when: false
+  when: vscode_app_stat.stat.exists and not (dry_run | default(false))
+
+- name: "Query currently installed VS Code extensions"
+  ansible.builtin.command: "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code --list-extensions"
+  register: installed_vscode_exts
+  failed_when: false
+  changed_when: false
+  when: vscode_app_stat.stat.exists
+
+- name: "Install blueprint VS Code extensions if missing"
+  ansible.builtin.command: "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code --install-extension {{ item }} --force"
+  loop: "{{ vscode_extensions | default([]) }}"
+  register: ext_install_res
+  failed_when: false
+  changed_when: "'was successfully installed' in (ext_install_res.stdout | default(''))"
+  when:
+    - not (dry_run | default(false))
+    - vscode_app_stat.stat.exists
+    - item not in (installed_vscode_exts.stdout_lines | default([]))

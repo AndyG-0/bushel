@@ -1,0 +1,43 @@
+---
+- name: "Check if mas (Mac App Store CLI) is installed"
+  ansible.builtin.command: "which mas"
+  register: mas_check
+  changed_when: false
+  failed_when: false
+
+- name: "Install mas via Homebrew if missing and enabled"
+  community.general.homebrew:
+    name: mas
+    state: present
+  when: mas_check.rc != 0 and (mas_install_if_missing | default(true))
+  failed_when: false
+
+- name: "Re-verify mas installation"
+  ansible.builtin.command: "which mas"
+  register: mas_recheck
+  changed_when: false
+  failed_when: false
+  when: mas_check.rc != 0
+
+- name: "Set mas available fact"
+  ansible.builtin.set_fact:
+    mas_available: "{{ (mas_check.rc == 0) or (mas_recheck.rc | default(1) == 0) }}"
+
+- name: "Check for outdated Mac App Store applications"
+  ansible.builtin.command: "mas outdated"
+  register: mas_outdated_result
+  changed_when: false
+  failed_when: false
+  when: mas_available | bool
+
+- name: "Display outdated Mac App Store apps"
+  ansible.builtin.debug:
+    msg: "{{ mas_outdated_result.stdout_lines | default(['No outdated App Store apps']) }}"
+  when: mas_available | bool and mas_outdated_result.stdout != ""
+
+- name: "Upgrade all Mac App Store applications"
+  ansible.builtin.command: "mas upgrade"
+  register: mas_upgrade_result
+  changed_when: "'Upgrading' in (mas_upgrade_result.stdout | default('')) or 'Installed' in (mas_upgrade_result.stdout | default(''))"
+  failed_when: false
+  when: mas_available | bool and (update_mas | default(true))

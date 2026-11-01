@@ -1,0 +1,20 @@
+---
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: detect-private-key
+      - id: check-added-large-files
+        args: ['--maxkb=500']
+      - id: check-merge-conflict
+      - id: check-json
+      - id: check-yaml
+      - id: check-executables-have-shebangs
+
+  - repo: local
+    hooks:
+      - id: bushel-sensitive-scanner
+        name: Bushel Secret, Personal Path & Temp File Scanner
+        entry: python3 scripts/check_sensitive.py
+        language: system
+        pass_filenames: true

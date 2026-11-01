@@ -1,0 +1,59 @@
+---
+- name: "Install major language toolchains via Homebrew (state: present only)"
+  community.general.homebrew:
+    name: "{{ language_brew_formulas }}"
+    state: present
+    update_homebrew: false
+  failed_when: false
+  when: not (dry_run | default(false))
+
+- name: "Ensure ~/.nvm directory exists for Node Version Manager"
+  ansible.builtin.file:
+    path: "{{ user_home }}/.nvm"
+    state: directory
+    mode: '0755'
+  when: not (dry_run | default(false))
+
+- name: "Check if Node.js is installed under NVM or system"
+  ansible.builtin.shell: |
+    export NVM_DIR="$HOME/.nvm"
+    [ -s "/opt/homebrew/opt/nvm/nvm.sh" ] && \. "/opt/homebrew/opt/nvm/nvm.sh"
+    command -v node
+  register: node_check
+  failed_when: false
+  changed_when: false
+
+- name: "Install latest LTS Node.js via NVM if missing"
+  ansible.builtin.shell: |
+    export NVM_DIR="$HOME/.nvm"
+    [ -s "/opt/homebrew/opt/nvm/nvm.sh" ] && \. "/opt/homebrew/opt/nvm/nvm.sh"
+    nvm install --lts
+    nvm alias default 'lts/*'
+  failed_when: false
+  when: node_check.rc != 0 and not (dry_run | default(false))
+
+- name: "Check if Rust (rustc / cargo) is initialized"
+  ansible.builtin.stat:
+    path: "{{ user_home }}/.cargo/bin/rustc"
+  register: rustc_stat
+
+- name: "Initialize Rust stable toolchain via rustup-init if missing"
+  ansible.builtin.shell: |
+    if command -v rustup-init &>/dev/null; then
+      rustup-init -y --no-modify-path
+    elif command -v rustup &>/dev/null; then
+      rustup default stable
+    fi
+  failed_when: false
+  when: (not rustc_stat.stat.exists) and not (dry_run | default(false))
+
+- name: "Check if SDKMAN is installed for Java/JVM management"
+  ansible.builtin.stat:
+    path: "{{ user_home }}/.sdkman/bin/sdkman-init.sh"
+  register: sdkman_stat
+
+- name: "Install SDKMAN non-interactively if missing"
+  ansible.builtin.shell: |
+    curl -s "https://get.sdkman.io?rcupdate=false" | bash
+  failed_when: false
+  when: (not sdkman_stat.stat.exists) and not (dry_run | default(false))

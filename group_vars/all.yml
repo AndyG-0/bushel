@@ -4,12 +4,152 @@
 # ==============================================================================
 dry_run: false
 user_home: "{{ lookup('env', 'HOME') }}"
-reports_dir: "{{ user_home }}/.mac-os-setup/reports"
+local_dir: "{{ user_home }}/.local"
+local_bin_dir: "{{ user_home }}/.local/bin"
+state_dir: "{{ user_home }}/.local/state/mac-os-setup"
+logs_dir: "{{ user_home }}/.local/state/mac-os-setup/logs"
+reports_dir: "{{ user_home }}/.local/share/mac-os-setup/reports"
 report_retention_days: 5
 large_file_threshold_mb: 100
+large_folder_threshold_mb: 500       # Minimum size in MB for reporting large folders
+report_include_upgrades: true        # Gather software upgrade stats in HTML report
+report_upgrade_timeout_seconds: 15   # Max timeout per package manager scanner
 
 # ==============================================================================
-# Role Toggles
+# Release Channel & GitHub Auto-Pull Settings
+# ==============================================================================
+release_channel: "stable"            # Active channel: stable | test | edge
+channels_manifest_url: "https://andyg-0.github.io/bushel/channels.json"
+github_repo_url: "https://github.com/AndyG-0/bushel.git"
+schedule_auto_pull: true             # Automatically fetch & checkout channel tag on schedule
+schedule_rerun_playbook: true        # Automatically rerun setup playbook after scheduled pull
+
+# ==============================================================================
+# Homebrew Auto-Update Control (Controlled via CLI / GUI)
+# ==============================================================================
+# Note: Packages installed via Homebrew use 'state: present' during initial setup
+# and are NOT version-pinned or micromanaged by Ansible afterwards.
+brew_autoupdate_enabled: true        # Master toggle for Homebrew automatic updates
+brew_autoupdate_interval: 86400      # Interval in seconds for brew autoupdate (default 24h)
+update_homebrew: true
+update_homebrew_casks_greedy: true   # Upgrade casks including auto-updating ones
+homebrew_cleanup_prune_all: true
+
+# Customizable folder filter list for disk reports (obvious macOS system & application exclusions)
+report_folder_filter_list:
+  - "/Applications"
+  - "/System"
+  - "/System/Applications"
+  - "/Library"
+  - "/Volumes"
+  - "/private"
+  - "/usr"
+  - "/bin"
+  - "/sbin"
+  - "/var"
+  - "{{ user_home }}/Applications"
+  - "{{ user_home }}/Library/Safari"
+  - "{{ user_home }}/Library/Mail"
+  - "{{ user_home }}/Library/Messages"
+  - "{{ user_home }}/Library/Biome"
+  - "{{ user_home }}/Library/IntelligencePlatform"
+  - "{{ user_home }}/Library/Suggestions"
+  - "{{ user_home }}/Library/Containers"
+  - "{{ user_home }}/Library/Group Containers"
+  - "{{ user_home }}/Library/Photos"
+  - "{{ user_home }}/Library/HomeKit"
+  - "**/*.app"
+  - "**/*.framework"
+  - "**/*.kext"
+  - "**/.git"
+  - "**/.Trash"
+
+# ==============================================================================
+# Provisioning & Setup Blueprint Toggles (Brand New MacBook Setup)
+# ==============================================================================
+setup_core_tools: true
+setup_shell_zsh: true
+setup_nerd_fonts: true
+setup_languages: true
+setup_vscode: true
+setup_podman: true
+setup_optional_packages: true
+
+# Core CLI & System Formulas (Installed via brew with state: present only)
+core_brew_formulas:
+  - actionlint
+  - ansible
+  - argtable
+  - autoconf
+  - automake
+  - cask
+  - ccextractor
+  - cliclick
+  - coreutils
+  - curl
+  - ffmpeg
+  - gh
+  - git
+  - git-filter-repo
+  - gnupg
+  - jq
+  - libheif
+  - libpq
+  - librsvg
+  - libtool
+  - mas
+  - nmap
+  - pkgconf
+  - ripgrep
+  - shellcheck
+  - sqlite
+  - telnet
+  - tree
+
+# Major Programming Languages & Build Toolchains
+language_brew_formulas:
+  - python@3.15
+  - uv
+  - pipx
+  - nvm
+  - pnpm
+  - go
+  - rustup
+  - openjdk
+  - jenv
+  - gradle
+  - dotnet
+  - ruby
+  - rbenv
+  - cmake
+  - lua
+  - swiftformat
+  - swiftlint
+
+# Nerd Fonts & Terminal Fonts
+nerd_font_casks:
+  - font-meslo-lg-nerd-font
+  - font-fira-code-nerd-font
+  - font-hack-nerd-font
+
+# VS Code Blueprint Extensions
+vscode_extensions:
+  - ms-azuretools.vscode-containers
+  - ms-python.debugpy
+  - ms-python.python
+  - ms-python.vscode-pylance
+  - ms-python.vscode-python-envs
+
+# Optional Packages Enabled List (Managed via CLI & GUI)
+optional_packages_enabled:
+  - iterm2
+  - copyq
+  - db-browser-for-sqlite
+  - pearcleaner
+  - the-unarchiver
+
+# ==============================================================================
+# Cleanup & Maintenance Role Toggles
 # ==============================================================================
 cleanup_lume_enabled: true
 cleanup_containers_enabled: true
@@ -21,6 +161,8 @@ cleanup_system_enabled: true
 generate_report_enabled: true
 schedule_daily_hour: 9
 schedule_daily_minute: 0
+schedule_include_cleanup: true        # Run disk cleanup in daily LaunchAgent
+schedule_include_updates: true        # Run software updates in daily LaunchAgent
 
 # ==============================================================================
 # Container Cleanup Settings (Podman & Docker)
@@ -76,6 +218,20 @@ clean_diagnostic_reports: true
 # ==============================================================================
 # Software Maintenance Settings
 # ==============================================================================
-update_homebrew: true
-homebrew_cleanup_prune_all: true
-update_pipx: true
+# Mac App Store (mas-cli)
+update_mas: true
+mas_install_if_missing: true          # Automatically install 'mas' formula via Homebrew if needed
+
+# Standalone Downloaded Applications
+update_microsoft_apps: true           # Microsoft AutoUpdate (msupdate --install)
+
+# Developer & CLI Package Managers
+update_dev_tools: true                # Master toggle for dev tool package managers
+update_pipx: true                     # pipx upgrade-all
+update_uv_tools: true                 # uv tool upgrade --all
+update_npm_global: true               # npm update -g
+update_pnpm_global: true              # pnpm update -g
+update_gh_extensions: true            # gh extension upgrade --all
+
+# macOS System Updates
+update_system_software: false         # macOS system software & CLI tools (softwareupdate)

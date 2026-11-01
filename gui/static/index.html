@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>macOS Blueprint Setup & Maintenance Control Center</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar Navigation -->
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-icon">🍎</span>
+        <div>
+          <h1>macOS Suite</h1>
+          <p class="subtitle">Blueprint • CLI &amp; GUI Parity</p>
+        </div>
+      </div>
+
+      <nav class="nav-menu">
+        <button class="nav-btn active" data-tab="overview">📊 Overview &amp; Status</button>
+        <button class="nav-btn" data-tab="blueprint">🛠️ Core Blueprint</button>
+        <button class="nav-btn" data-tab="optional">🧩 Optional Installs</button>
+        <button class="nav-btn" data-tab="storage">🧹 Storage &amp; Cleanup</button>
+        <button class="nav-btn" data-tab="automation">📡 Channels &amp; Automation</button>
+        <button class="nav-btn" data-tab="logs">📜 Logs &amp; Run History</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="sidebar-channel-pill" class="pill pill-info">Channel: STABLE</div>
+        <div id="sidebar-lastrun-pill" class="pill pill-neutral">Last Run: --</div>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main class="main-content">
+      <!-- Top Status Header -->
+      <header class="top-bar">
+        <div>
+          <h2 id="page-title">Overview &amp; System Status</h2>
+          <p id="page-subtitle" class="muted">Real-time playbook status, installed blueprint components, channels, and storage</p>
+        </div>
+        <div class="top-actions">
+          <button class="btn btn-secondary" onclick="refreshAll()">🔄 Refresh</button>
+          <a class="btn btn-secondary" href="/report" target="_blank">📊 HTML Disk Report</a>
+          <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', null, false)">🛠️ Initial Setup</button>
+          <button class="btn btn-primary" onclick="triggerPlaybook('site.yml', null, false)">▶️ Run Playbook</button>
+        </div>
+      </header>
+
+      <div id="toast-banner" class="toast hidden"></div>
+
+      <!-- TAB 1: OVERVIEW -->
+      <section id="tab-overview" class="tab-panel active">
+        <div class="kpi-grid">
+          <div class="card kpi-card">
+            <span class="kpi-label">Last Playbook Run</span>
+            <div id="kpi-last-run-badge" class="kpi-value">⚪ Never Run</div>
+            <p id="kpi-last-run-meta" class="muted">No runs recorded yet</p>
+          </div>
+          <div class="card kpi-card">
+            <span class="kpi-label">Active Release Channel</span>
+            <div id="kpi-channel-value" class="kpi-value">STABLE</div>
+            <p id="kpi-channel-tag" class="muted">Tag: v1.0.0</p>
+          </div>
+          <div class="card kpi-card">
+            <span class="kpi-label">Blueprint &amp; Optional Installed</span>
+            <div id="kpi-installed-value" class="kpi-value">-- / --</div>
+            <p id="kpi-optional-meta" class="muted">Optional apps: --</p>
+          </div>
+          <div class="card kpi-card">
+            <span class="kpi-label">Homebrew Auto-Update</span>
+            <div id="kpi-brew-value" class="kpi-value">ENABLED</div>
+            <p id="kpi-brew-meta" class="muted">Brew manages package updates</p>
+          </div>
+        </div>
+
+        <!-- SSD Capacity & Quick Actions -->
+        <div class="two-col">
+          <div class="card">
+            <h3>💾 SSD Capacity &amp; Storage</h3>
+            <p id="disk-summary-text" class="muted">Loading disk stats...</p>
+            <div class="progress-track">
+              <div id="disk-progress-bar" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <div class="button-row">
+              <button class="btn btn-secondary" onclick="triggerPlaybook('cleanup.yml', null, true)">🔍 Dry-Run Cleanup</button>
+              <button class="btn btn-success" onclick="triggerPlaybook('cleanup.yml', null, false)">🧹 Execute Safe Cleanup</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>⚡ Quick Playbook Actions</h3>
+            <p class="muted">Execute playbooks manually and log results to state history</p>
+            <div class="button-grid">
+              <button class="btn btn-primary" onclick="triggerPlaybook('site.yml', null, false)">▶️ Run Full Playbook (site.yml)</button>
+              <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', null, false)">🛠️ Blueprint Setup (setup.yml)</button>
+              <button class="btn btn-secondary" onclick="triggerPlaybook('update.yml', null, false)">🔄 Upgrade All Software</button>
+              <button class="btn btn-secondary" onclick="syncChannelNow(true)">📡 Sync Channel &amp; Rerun</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: CORE BLUEPRINT -->
+      <section id="tab-blueprint" class="tab-panel">
+        <div class="card">
+          <div class="card-header-row">
+            <div>
+              <h3>🛠️ Brand-New MacBook Core Blueprint</h3>
+              <p class="muted">Shell (Oh My Zsh + Powerlevel10k/11k + Nerd Fonts), All Major Languages, Podman, VS Code + Extensions, and Core CLI tools.</p>
+            </div>
+            <div class="button-row">
+              <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', ['shell','fonts'], false)">🐚 Setup Shell &amp; Fonts</button>
+              <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', ['languages'], false)">💻 Setup Languages</button>
+              <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', ['vscode'], false)">📘 Setup VS Code</button>
+              <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', ['podman'], false)">🐳 Setup Podman</button>
+              <button class="btn btn-primary" onclick="triggerPlaybook('setup.yml', ['core'], false)">🚀 Provision All Core</button>
+            </div>
+          </div>
+          <div id="core-blueprint-grid" class="catalog-grid"></div>
+        </div>
+
+        <div class="card">
+          <h3>🧩 VS Code Blueprint Extensions</h3>
+          <div id="vscode-extensions-list" class="badge-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: OPTIONAL INSTALLS -->
+      <section id="tab-optional" class="tab-panel">
+        <div class="card">
+          <div class="card-header-row">
+            <div>
+              <h3>🧩 Optional Software Catalog</h3>
+              <p class="muted">Select optional applications to install via Homebrew Cask. Once installed, Homebrew auto-update manages their upgrades.</p>
+            </div>
+            <div class="button-row">
+              <input type="text" id="optional-search" class="input" placeholder="Filter optional apps..." oninput="renderOptionalCatalog()" />
+              <button class="btn btn-primary" onclick="installOptionalPackages(false)">📦 Install Enabled Optional Apps</button>
+            </div>
+          </div>
+          <div id="optional-catalog-grid" class="catalog-grid"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: STORAGE & CLEANUP -->
+      <section id="tab-storage" class="tab-panel">
+        <div class="card">
+          <div class="card-header-row">
+            <div>
+              <h3>🧹 Safe Disk Reclamation Categories</h3>
+              <p class="muted">Select cache, container, Xcode, and temporary file categories to clean.</p>
+            </div>
+            <div class="button-row">
+              <button class="btn btn-secondary" onclick="runSelectedCleanup(true)">🔍 Preview Selected (Dry-Run)</button>
+              <button class="btn btn-success" onclick="runSelectedCleanup(false)">🧹 Clean Selected Categories</button>
+            </div>
+          </div>
+          <div id="storage-categories-list" class="checklist"></div>
+        </div>
+      </section>
+
+      <!-- TAB 5: CHANNELS, BREW AUTO-UPDATE & SCHEDULER -->
+      <section id="tab-automation" class="tab-panel">
+        <div class="two-col">
+          <!-- Release Channels -->
+          <div class="card">
+            <h3>📡 Release Channels (GitHub Pages Manifest)</h3>
+            <p class="muted">Select a release channel mapped via <code>channels.json</code> on GitHub Pages.</p>
+            <div class="form-group">
+              <label>Active Channel</label>
+              <select id="channel-select" class="input" onchange="changeChannel(this.value)">
+                <option value="stable">stable (Production)</option>
+                <option value="test">test (Staging / RC)</option>
+                <option value="edge">edge (Bleeding Edge)</option>
+              </select>
+            </div>
+            <div id="channel-details-box" class="info-box"></div>
+            <div class="button-row">
+              <button class="btn btn-secondary" onclick="syncChannelNow(false)">🔄 Sync Git Tag Only</button>
+              <button class="btn btn-primary" onclick="syncChannelNow(true)">🚀 Sync Git Tag &amp; Rerun Setup</button>
+            </div>
+          </div>
+
+          <!-- Homebrew Auto-Update -->
+          <div class="card">
+            <h3>🍺 Homebrew Auto-Update Control</h3>
+            <p class="muted">Brew installs tools once (<code>state: present</code>). Auto-update is controlled here and via CLI.</p>
+            <label class="toggle-row">
+              <input type="checkbox" id="brew-enabled-toggle" />
+              <span>Enable Automatic Homebrew Updates</span>
+            </label>
+            <label class="toggle-row">
+              <input type="checkbox" id="brew-greedy-toggle" />
+              <span>Upgrade Greedy Casks (<code>--greedy</code> for auto-updating GUI apps)</span>
+            </label>
+            <label class="toggle-row">
+              <input type="checkbox" id="brew-prune-toggle" />
+              <span>Automatically Prune Old Caches (<code>brew cleanup --prune=all</code>)</span>
+            </label>
+            <div class="form-group">
+              <label>Update Interval (Seconds)</label>
+              <input type="number" id="brew-interval-input" class="input" value="86400" min="3600" step="3600" />
+            </div>
+            <div class="button-row">
+              <button class="btn btn-primary" onclick="saveBrewSettings(false)">💾 Save Brew Settings</button>
+              <button class="btn btn-secondary" onclick="saveBrewSettings(true)">🍺 Save &amp; Sync Native Brew Tap</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Scheduled Automation & GitHub Auto-Pull -->
+        <div class="card">
+          <h3>⏰ Daily LaunchAgent Scheduler &amp; Scheduled GitHub Auto-Pull</h3>
+          <p class="muted">Automatically pull the active channel tag from GitHub, rerun the playbook, and perform maintenance on schedule.</p>
+          <div class="two-col">
+            <div>
+              <div class="form-group">
+                <label>Daily Execution Time (24h HH:MM or 12h AM/PM)</label>
+                <input type="text" id="schedule-time-input" class="input" placeholder="09:00" />
+              </div>
+              <p id="schedule-daemon-status" class="muted">Daemon status: checking...</p>
+            </div>
+            <div>
+              <label class="toggle-row">
+                <input type="checkbox" id="sched-autopull-toggle" />
+                <span><strong>Automatically Pull from GitHub</strong> (Sync channel tag on schedule)</span>
+              </label>
+              <label class="toggle-row">
+                <input type="checkbox" id="sched-rerun-toggle" />
+                <span><strong>Automatically Rerun Setup Playbook</strong> after scheduled GitHub pull</span>
+              </label>
+              <label class="toggle-row">
+                <input type="checkbox" id="sched-cleanup-toggle" />
+                <span>Include Daily Safe Disk Cleanup &amp; Report</span>
+              </label>
+              <label class="toggle-row">
+                <input type="checkbox" id="sched-updates-toggle" />
+                <span>Include Daily Software &amp; Homebrew Upgrades</span>
+              </label>
+            </div>
+          </div>
+          <div class="button-row">
+            <button class="btn btn-primary" onclick="saveScheduleSettings(true)">✅ Save &amp; Reload LaunchAgent</button>
+            <button class="btn btn-danger" onclick="unloadScheduleDaemon()">🛑 Unload / Disable Daemon</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: LOGS & RUN HISTORY -->
+      <section id="tab-logs" class="tab-panel">
+        <div class="card">
+          <div class="card-header-row">
+            <div>
+              <h3>📜 Playbook Run History</h3>
+              <p class="muted">Click any historical run to inspect its complete execution log.</p>
+            </div>
+            <button class="btn btn-secondary" onclick="loadLogsTab()">🔄 Refresh Logs</button>
+          </div>
+          <div class="table-wrap">
+            <table class="history-table">
+              <thead>
+                <tr>
+                  <th>Run ID</th>
+                  <th>Status</th>
+                  <th>Playbook</th>
+                  <th>Channel</th>
+                  <th>Duration</th>
+                  <th>Started At</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="run-history-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header-row">
+            <h3 id="log-viewer-title">📄 Execution Log Output</h3>
+            <span id="log-file-path" class="muted"></span>
+          </div>
+          <pre id="log-console" class="log-console">Loading logs...</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

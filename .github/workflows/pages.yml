@@ -1,0 +1,54 @@
+name: Deploy Release Channels to GitHub Pages
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - "channels/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy-channels:
+    name: Validate & Publish channels.json
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Validate channels.json Schema
+        run: |
+          python3 -c '
+          import json, sys
+          with open("channels/channels.json") as f:
+              data = json.load(f)
+          assert "channels" in data, "Missing channels key"
+          for ch in ("stable", "test", "edge"):
+              assert ch in data["channels"], f"Missing required channel: {ch}"
+              assert data["channels"][ch].get("tag"), f"Missing tag for channel: {ch}"
+          print("channels.json is valid:", data["channels"])
+          '
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "./channels"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# bushel: Unified CLI, TUI & GUI Entrypoint for macOS Blueprint Setup & Maintenance
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/opt/podman/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
+# Resolve symlink so `bushel` works when invoked from ~/.local/bin/bushel
+SOURCE="${BASH_SOURCE[0]}"
+while [ -h "$SOURCE" ]; do
+    DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+    SOURCE="$(readlink "$SOURCE")"
+    [[ $SOURCE != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+cd "$SCRIPT_DIR" || exit 1
+
+# Ensure bootstrap if ansible is missing
+if ! command -v ansible-playbook &>/dev/null; then
+    echo "⚙️ Ansible not found. Running initial bootstrap..."
+    ./scripts/bootstrap.sh
+fi
+
+case "$1" in
+    run|apply|status|setup|cleanup|update|optional|brew-autoupdate|channel|schedule|logs|gui|tui)
+        python3 -m cli.main "$@"
+        ;;
+    --run|--apply)
+        python3 -m cli.main run "${@:2}"
+        ;;
+    --gui)
+        python3 -m cli.main gui "${@:2}"
+        ;;
+    --status)
+        python3 -m cli.main status "${@:2}"
+        ;;
+    --setup)
+        python3 -m cli.main setup "${@:2}"
+        ;;
+    --optional)
+        python3 -m cli.main optional "${@:2}"
+        ;;
+    --channel)
+        python3 -m cli.main channel "${@:2}"
+        ;;
+    --brew-autoupdate)
+        python3 -m cli.main brew-autoupdate "${@:2}"
+        ;;
+    --logs)
+        python3 -m cli.main logs "${@:2}"
+        ;;
+    --cleanup)
+        python3 -m cli.main cleanup "${@:2}"
+        ;;
+    --dry-run|--preview)
+        python3 -m cli.main cleanup --dry-run "${@:2}"
+        ;;
+    --update)
+        TARGET="${2:-all}"
+        python3 -m cli.main update "$TARGET" "${@:3}"
+        ;;
+    --check-outdated)
+        python3 -c "from cli.tui import check_outdated_software; check_outdated_software()"
+        ;;
+    --all)
+        ./scripts/run_cleanup.sh --all
+        ;;
+    --report)
+        python3 scripts/generate_html_report.py
+        open "$HOME/.local/share/mac-os-setup/reports/latest.html"
+        ;;
+    --schedule)
+        if [ -n "$2" ]; then
+            python3 -m cli.main schedule --time "$2" --reload
+        else
+            python3 -m cli.main schedule --reload
+        fi
+        ;;
+    --help|-h)
+        echo "🍎 Bushel — macOS Ansible Management Suite (CLI, TUI & GUI)"
+        echo "Usage:"
+        echo "  bushel                               Launch interactive Terminal User Interface (TUI)"
+        echo "  bushel run [--pull] [--dry-run]      Manually run the full playbook (site.yml)"
+        echo "  bushel gui [--port 8765]             Launch local Web / Desktop GUI Dashboard"
+        echo "  bushel status [--json]               Show system, last run, channel, brew & disk status"
+        echo "  bushel setup [--core|--optional]     Initial brand-new MacBook blueprint provisioning"
+        echo "  bushel optional [list|enable|disable|install] Manage optional software catalog"
+        echo "  bushel brew-autoupdate [status|enable|disable] Control Homebrew auto-update"
+        echo "  bushel channel [status|set|sync]     Manage release channels (edge, test, stable)"
+        echo "  bushel schedule [--time HH:MM ...]   Configure daily schedule & GitHub auto-pull/rerun"
+        echo "  bushel logs [--history|--last]       Inspect playbook execution logs & history"
+        echo "  bushel --cleanup                     Execute disk cleanup immediately"
+        echo "  bushel --dry-run                     Preview disk cleanup without deleting"
+        echo "  bushel --update [TARGET]             Run software updates (all, brew, mas, apps, devtools, system)"
+        echo "  bushel --check-outdated              Scan and list outdated software across all managers"
+        echo "  bushel --all                         Run both disk cleanup and software updates"
+        echo "  bushel --report                      Generate and open HTML disk report"
+        echo "  bushel --schedule [TIME]             Configure daily LaunchAgent (e.g. bushel --schedule 14:30)"
+        ;;
+    *)
+        # Default to interactive TUI
+        python3 cli/tui.py
+        ;;
+esac

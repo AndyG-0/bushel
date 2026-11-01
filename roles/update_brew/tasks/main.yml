@@ -4,22 +4,37 @@
     update_homebrew: true
   register: brew_update_result
   failed_when: false
+  when: (brew_autoupdate_enabled | default(true)) and (update_homebrew | default(true))
 
 - name: "Upgrade all Homebrew formulas and casks"
   community.general.homebrew:
     upgrade_all: true
   register: brew_upgrade_result
   failed_when: false
+  when: (brew_autoupdate_enabled | default(true)) and (update_homebrew | default(true))
+
+- name: "Upgrade downloaded apps & casks with greedy mode (brew upgrade --cask --greedy)"
+  ansible.builtin.command: "brew upgrade --cask --greedy"
+  register: brew_cask_greedy_result
+  changed_when: "'Upgrading' in (brew_cask_greedy_result.stdout | default(''))"
+  failed_when: false
+  when:
+    - brew_autoupdate_enabled | default(true)
+    - update_homebrew | default(true)
+    - update_homebrew_casks_greedy | default(true)
 
 - name: "Remove orphaned Homebrew dependencies (brew autoremove)"
   ansible.builtin.command: "brew autoremove"
   register: brew_autoremove_result
-  changed_when: "'Uninstalling' in brew_autoremove_result.stdout"
+  changed_when: "'Uninstalling' in (brew_autoremove_result.stdout | default(''))"
   failed_when: false
+  when: (brew_autoupdate_enabled | default(true)) and (update_homebrew | default(true))
 
 - name: "Run Homebrew cleanup (brew cleanup -s --prune=all)"
   ansible.builtin.command: "brew cleanup --prune=all -s"
   register: brew_cleanup_result
-  changed_when: "'Pruned' in brew_cleanup_result.stdout or brew_cleanup_result.rc == 0"
+  changed_when: "'Pruned' in (brew_cleanup_result.stdout | default('')) or (brew_cleanup_result.rc | default(1) == 0)"
   failed_when: false
-  when: homebrew_cleanup_prune_all
+  when:
+    - brew_autoupdate_enabled | default(true)
+    - homebrew_cleanup_prune_all | default(true)
