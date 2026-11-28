@@ -5,6 +5,7 @@ on:
     branches: [ main ]
     paths:
       - "channels/**"
+      - "scripts/bootstrap.sh"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -19,7 +20,7 @@ concurrency:
 
 jobs:
   deploy-channels:
-    name: Validate & Publish channels.json
+    name: Validate & Publish channels.json and bootstrap.sh
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -27,6 +28,12 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+
+      - name: Sync bootstrap.sh into channels artifact directory
+        run: |
+          cp scripts/bootstrap.sh channels/bootstrap.sh
+          chmod +x channels/bootstrap.sh
+          bash -n channels/bootstrap.sh
 
       - name: Validate channels.json Schema
         run: |

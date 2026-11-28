@@ -1,4 +1,4 @@
-.PHONY: help bootstrap run setup tui gui status optional channel brew-autoupdate logs cleanup cleanup-dry update update-brew update-mas update-apps update-devtools check-outdated schedule report check-disk all test lint ci
+.PHONY: help bootstrap install-global run setup tui gui status optional channel brew-autoupdate logs cleanup cleanup-dry update update-brew update-mas update-apps update-devtools check-outdated outdated storage blueprint schedule report check-disk all test lint ci
 
 help:
 	@echo "🍎 Bushel — macOS Blueprint Setup, Maintenance & Disk Cleanup Suite"
@@ -10,7 +10,8 @@ help:
 	@echo "  make status           - Show CLI status (last run, channel, brew auto-update, disk)"
 	@echo ""
 	@echo "Provisioning & Channels:"
-	@echo "  make bootstrap        - Zero-to-hero bootstrap (Xcode CLT, Brew, Python, Ansible)"
+	@echo "  make bootstrap        - Zero-to-hero bootstrap (Xcode CLT, Brew, Python, Ansible & global install)"
+	@echo "  make install-global   - Sync repo to isolated global channel dir (~/.local/share/bushel/channels/<ch>)"
 	@echo "  make setup            - Run initial brand-new MacBook blueprint setup playbook"
 	@echo "  make optional         - List core blueprint and optional software catalog"
 	@echo "  make channel          - Show release channel (stable, test, edge) & GitHub tag status"
@@ -26,6 +27,9 @@ help:
 	@echo "  make update-apps      - Upgrade standalone applications (Microsoft AutoUpdate)"
 	@echo "  make update-devtools  - Upgrade developer CLI tools (pipx, uv, npm, pnpm, gh)"
 	@echo "  make check-outdated   - Scan and check for outdated software across all managers"
+	@echo "  make outdated         - Same as check-outdated (bushel outdated)"
+	@echo "  make storage          - List cleanup categories with sizes (bushel storage)"
+	@echo "  make blueprint        - List core blueprint items & VS Code extensions (bushel blueprint)"
 	@echo "  make schedule         - Install & activate daily LaunchAgent"
 	@echo "  make report           - Generate and open HTML disk & large file report"
 	@echo "  make check-disk       - Quick terminal disk & category summary"
@@ -40,6 +44,9 @@ default: tui
 
 bootstrap:
 	@./scripts/bootstrap.sh
+
+install-global:
+	@./scripts/bootstrap.sh --skip-deps
 
 run:
 	@python3 -m cli.main run
@@ -90,14 +97,21 @@ update-devtools:
 	@python3 -m cli.main update devtools
 
 check-outdated:
-	@./bushel --check-outdated
+	@python3 -m cli.main outdated
+
+outdated: check-outdated
+
+storage:
+	@python3 -m cli.main storage
+
+blueprint:
+	@python3 -m cli.main blueprint
 
 schedule:
 	@python3 -m cli.main schedule --reload
 
 report:
-	@python3 scripts/generate_html_report.py
-	@open ~/.local/share/mac-os-setup/reports/latest.html
+	@python3 -m cli.main report --open
 
 check-disk:
 	@python3 cli/disk_scanner.py
@@ -114,7 +128,7 @@ lint:
 	@python3 scripts/check_sensitive.py --all
 	@python3 -m py_compile cli/*.py gui/*.py scripts/generate_html_report.py scripts/check_sensitive.py tests/*.py
 	@python3 -c 'import json; json.load(open("channels/channels.json"))'
-	@bash -n bushel scripts/bootstrap.sh scripts/run_cleanup.sh scripts/pre-commit.hook
+	@bash -n bushel scripts/bootstrap.sh channels/bootstrap.sh scripts/run_cleanup.sh scripts/pre-commit.hook
 	@ansible-playbook playbooks/cleanup.yml playbooks/update.yml playbooks/schedule.yml playbooks/setup.yml playbooks/site.yml --syntax-check
 	@echo "✅ All syntax and lint checks passed!"
 

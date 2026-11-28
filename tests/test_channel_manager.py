@@ -82,6 +82,32 @@ schedule_rerun_playbook: true
         self.assertEqual(sync_res["target_tag"], "v1.1.0-edge")
         self.assertTrue(sync_res["synced"])
 
+    def test_global_channel_directory_isolation(self):
+        with tempfile.TemporaryDirectory() as tmp_share:
+            old_share = os.environ.get("BUSHEL_SHARE_DIR")
+            old_env = os.environ.get("BUSHEL_ENV")
+            try:
+                os.environ["BUSHEL_SHARE_DIR"] = tmp_share
+                os.environ["BUSHEL_ENV"] = "global"
+                update_channel_settings(channel="edge")
+                active_file = os.path.join(tmp_share, "active_channel")
+                self.assertTrue(os.path.exists(active_file))
+                with open(active_file, "r", encoding="utf-8") as f:
+                    self.assertEqual(f.read().strip(), "edge")
+                edge_dir = os.path.join(tmp_share, "channels", "edge")
+                self.assertTrue(os.path.exists(os.path.join(edge_dir, "bushel")))
+            finally:
+                if old_share is None:
+                    os.environ.pop("BUSHEL_SHARE_DIR", None)
+                else:
+                    os.environ["BUSHEL_SHARE_DIR"] = old_share
+                if old_env is None:
+                    os.environ.pop("BUSHEL_ENV", None)
+                else:
+                    os.environ["BUSHEL_ENV"] = old_env
+                # Restore repo group_vars/all.yml back to stable
+                update_channel_settings(channel="stable")
+
 
 if __name__ == "__main__":
     unittest.main()

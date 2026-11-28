@@ -6,7 +6,19 @@
     mode: '0755'
   loop:
     - "{{ user_home }}/Library/LaunchAgents"
+    - "{{ user_home }}/Library/Logs/bushel"
     - "{{ user_home }}/Library/Logs/mac-os-setup"
+
+- name: "Check if isolated channel runtime exists for scheduled daemon"
+  ansible.builtin.stat:
+    path: "{{ user_home }}/.local/share/bushel/channels/{{ release_channel | default('stable') }}/scripts/run_cleanup.sh"
+  register: channel_cleanup_stat
+
+- name: "Populate isolated channel runtime for scheduled daemon if missing"
+  ansible.builtin.command: >
+    "{{ playbook_dir }}/../scripts/bootstrap.sh" --skip-deps --channel "{{ release_channel | default('stable') }}"
+  changed_when: true
+  when: not channel_cleanup_stat.stat.exists
 
 - name: "Render LaunchAgent plist for daily cleanup"
   ansible.builtin.template:

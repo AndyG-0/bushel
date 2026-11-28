@@ -1,92 +1,310 @@
 #!/usr/bin/env bash
-# Brand-New MacBook Zero-to-Hero Bootstrap Script
+# Bushel Zero-to-Hero Non-Destructive Bootstrap Script
+# Supports both:
+#   1. Remote GitHub Pages install: curl -fsSL https://andyg-0.github.io/bushel/bootstrap.sh | bash
+#   2. Local repository install:    ./scripts/bootstrap.sh [--channel stable|test|edge] [--setup]
 set -e
 
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/opt/podman/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
-echo "🍎 macOS Ansible Suite - Zero-to-Hero Bootstrap"
-echo "================================================"
+TARGET_CHANNEL="${BUSHEL_CHANNEL:-}"
+RUN_SETUP=false
+SKIP_DEPS=false
+FORCE_CONFIG=false
+REPO_URL="${BUSHEL_REPO_URL:-https://github.com/AndyG-0/bushel.git}"
+MANIFEST_URL="${BUSHEL_MANIFEST_URL:-https://andyg-0.github.io/bushel/channels.json}"
+
+FORWARD_ARGS=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --channel|-c)
+            if [[ -n "${2:-}" ]]; then
+                TARGET_CHANNEL="$2"
+                shift 2
+            else
+                echo "❌ Error: --channel requires a channel name (stable, test, or edge)." >&2
+                exit 1
+            fi
+            ;;
+        --setup|--full)
+            RUN_SETUP=true
+            shift
+            ;;
+        --skip-deps)
+            SKIP_DEPS=true
+            shift
+            ;;
+        --force-config)
+            FORCE_CONFIG=true
+            shift
+            ;;
+        --repo-url)
+            if [[ -n "${2:-}" ]]; then
+                REPO_URL="$2"
+                shift 2
+            else
+                exit 1
+            fi
+            ;;
+        *)
+            FORWARD_ARGS+=("$1")
+            shift
+            ;;
+    esac
+done
+
+echo "🍎 Bushel — macOS Blueprint Suite Bootstrap (Non-Destructive)"
+echo "============================================================="
 
 # 1. Ensure standard ~/.local directory hierarchy exists
+BUSHEL_SHARE_DIR="${BUSHEL_SHARE_DIR:-$HOME/.local/share/bushel}"
+BUSHEL_STATE_DIR="${BUSHEL_STATE_DIR:-$HOME/.local/state/bushel}"
 mkdir -p "$HOME/.local/bin"
 mkdir -p "$HOME/.local/lib"
 mkdir -p "$HOME/.local/etc"
 mkdir -p "$HOME/.local/share/man"
-mkdir -p "$HOME/.local/share/mac-os-setup/reports"
-mkdir -p "$HOME/.local/state/mac-os-setup/logs"
+mkdir -p "$BUSHEL_SHARE_DIR/reports"
+mkdir -p "$BUSHEL_SHARE_DIR/channels"
+mkdir -p "$BUSHEL_STATE_DIR/logs"
 
-# 2. Ensure Xcode Command Line Tools on macOS
-if [[ "$(uname -s)" == "Darwin" ]]; then
-    if ! xcode-select -p &>/dev/null; then
-        echo "🛠️  Xcode Command Line Tools not found. Triggering installation..."
-        xcode-select --install || true
-        echo "⏳ Waiting for Xcode Command Line Tools installation to complete..."
-        until xcode-select -p &>/dev/null; do
-            sleep 5
-        done
-        echo "✅ Xcode Command Line Tools installed."
+if [[ "$SKIP_DEPS" == "false" ]]; then
+    # 2. Ensure Xcode Command Line Tools on macOS
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        if ! xcode-select -p &>/dev/null; then
+            echo "🛠️  Xcode Command Line Tools not found. Triggering installation..."
+            xcode-select --install || true
+            echo "⏳ Waiting for Xcode Command Line Tools installation to complete..."
+            until xcode-select -p &>/dev/null; do
+                sleep 5
+            done
+            echo "✅ Xcode Command Line Tools installed."
+        else
+            echo "✅ Xcode Command Line Tools present ($(xcode-select -p))."
+        fi
+    fi
+
+    # 3. Ensure Homebrew is installed (macOS)
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        if ! command -v brew &>/dev/null; then
+            echo "🍺 Homebrew not found. Installing Homebrew non-interactively..."
+            NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+            if [[ -x "/opt/homebrew/bin/brew" ]]; then
+                eval "$(/opt/homebrew/bin/brew shellenv)"
+            elif [[ -x "/usr/local/bin/brew" ]]; then
+                eval "$(/usr/local/bin/brew shellenv)"
+            fi
+        else
+            echo "✅ Homebrew is already installed ($(brew --version | head -n 1))."
+        fi
+    fi
+
+    # 4. Ensure Git & Python3 are available
+    if ! command -v git &>/dev/null; then
+        echo "📦 Installing Git via Homebrew..."
+        brew install git
+    fi
+
+    if ! command -v python3 &>/dev/null; then
+        echo "🐍 Installing Python via Homebrew..."
+        brew install python
+    fi
+
+    # 5. Ensure Ansible is installed
+    if ! command -v ansible-playbook &>/dev/null; then
+        echo "📦 Installing Ansible via Homebrew..."
+        brew install ansible
     else
-        echo "✅ Xcode Command Line Tools present ($(xcode-select -p))."
+        echo "✅ Ansible is already installed ($(ansible --version | head -n 1))."
     fi
 fi
 
-# 3. Ensure Homebrew is installed
-if ! command -v brew &>/dev/null; then
-    echo "🍺 Homebrew not found. Installing Homebrew non-interactively..."
-    NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-    if [[ -x "/opt/homebrew/bin/brew" ]]; then
-        eval "$(/opt/homebrew/bin/brew shellenv)"
-    elif [[ -x "/usr/local/bin/brew" ]]; then
-        eval "$(/usr/local/bin/brew shellenv)"
+# 6. Determine whether bootstrap is running from a local repository checkout or via curl | bash
+LOCAL_REPO_DIR=""
+if [[ -n "${BASH_SOURCE[0]:-}" ]] && [[ -f "${BASH_SOURCE[0]}" ]]; then
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    CANDIDATE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+    if [[ -f "$CANDIDATE_ROOT/bushel" ]] && [[ -f "$CANDIDATE_ROOT/playbooks/site.yml" ]]; then
+        LOCAL_REPO_DIR="$CANDIDATE_ROOT"
+    fi
+fi
+
+# Resolve target channel (default: read from local group_vars/all.yml if present, else stable)
+if [[ -z "$TARGET_CHANNEL" ]]; then
+    if [[ -n "$LOCAL_REPO_DIR" ]] && [[ -f "$LOCAL_REPO_DIR/group_vars/all.yml" ]]; then
+        DETECTED_CH="$(grep -E '^release_channel:' "$LOCAL_REPO_DIR/group_vars/all.yml" | head -n 1 | sed -E 's/release_channel:[[:space:]]*["'\'']?([a-zA-Z0-9_-]+)["'\'']?.*/\1/' || true)"
+        if [[ "$DETECTED_CH" == "stable" ]] || [[ "$DETECTED_CH" == "test" ]] || [[ "$DETECTED_CH" == "edge" ]]; then
+            TARGET_CHANNEL="$DETECTED_CH"
+        fi
+    fi
+fi
+if [[ -z "$TARGET_CHANNEL" ]]; then
+    TARGET_CHANNEL="stable"
+fi
+
+case "$TARGET_CHANNEL" in
+    stable|test|edge) ;;
+    *)
+        echo "❌ Invalid channel '$TARGET_CHANNEL'. Must be one of: stable, test, edge." >&2
+        exit 1
+        ;;
+esac
+
+CHANNEL_INSTALL_DIR="$BUSHEL_SHARE_DIR/channels/$TARGET_CHANNEL"
+ACTIVE_CHANNEL_FILE="$BUSHEL_SHARE_DIR/active_channel"
+
+echo "📡 Configuring isolated channel installation: $TARGET_CHANNEL ($CHANNEL_INSTALL_DIR)"
+
+# Preserve existing user configuration (non-destructive by default)
+BACKUP_VARS=""
+if [[ "$FORCE_CONFIG" == "false" ]] && [[ -f "$CHANNEL_INSTALL_DIR/group_vars/all.yml" ]]; then
+    BACKUP_VARS="$(mktemp)"
+    cp "$CHANNEL_INSTALL_DIR/group_vars/all.yml" "$BACKUP_VARS"
+fi
+
+if [[ -n "$LOCAL_REPO_DIR" ]]; then
+    # Install pre-commit hook in local development repository if .git/hooks exists
+    chmod +x "$LOCAL_REPO_DIR/bushel" "$LOCAL_REPO_DIR/scripts/check_sensitive.py" "$LOCAL_REPO_DIR/scripts/pre-commit.hook"
+    if [[ -d "$LOCAL_REPO_DIR/.git/hooks" ]]; then
+        cp "$LOCAL_REPO_DIR/scripts/pre-commit.hook" "$LOCAL_REPO_DIR/.git/hooks/pre-commit"
+        chmod +x "$LOCAL_REPO_DIR/.git/hooks/pre-commit"
+        echo "🔒 Installed Git pre-commit security hook in local workspace"
+    fi
+
+    # Copy repository into the isolated channel folder unless already running from that exact folder
+    REAL_LOCAL="$(cd "$LOCAL_REPO_DIR" && pwd -P)"
+    mkdir -p "$CHANNEL_INSTALL_DIR"
+    REAL_TARGET="$(cd "$CHANNEL_INSTALL_DIR" && pwd -P)"
+    if [[ "$REAL_LOCAL" != "$REAL_TARGET" ]]; then
+        if command -v rsync &>/dev/null; then
+            rsync -a --delete \
+                --exclude='.bushel' \
+                --exclude='__pycache__' \
+                --exclude='*.pyc' \
+                --exclude='.DS_Store' \
+                "$LOCAL_REPO_DIR/" "$CHANNEL_INSTALL_DIR/"
+        else
+            rm -rf "${CHANNEL_INSTALL_DIR:?}/"*
+            cp -R "$LOCAL_REPO_DIR/." "$CHANNEL_INSTALL_DIR/"
+            rm -rf "$CHANNEL_INSTALL_DIR/.bushel"
+        fi
+        echo "📂 Synced repository to isolated channel directory: $CHANNEL_INSTALL_DIR"
     fi
 else
-    echo "✅ Homebrew is already installed ($(brew --version | head -n 1))."
+    # Remote bootstrap (e.g. curl -fsSL .../bootstrap.sh | bash)
+    TARGET_TAG=""
+    if command -v python3 &>/dev/null; then
+        TARGET_TAG="$(python3 -c "
+import json, urllib.request
+try:
+    req = urllib.request.Request('$MANIFEST_URL', headers={'User-Agent': 'bushel-bootstrap/1.0'})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        data = json.loads(resp.read().decode('utf-8'))
+        print(data.get('channels', {}).get('$TARGET_CHANNEL', {}).get('tag', ''))
+except Exception:
+    pass
+" 2>/dev/null || true)"
+    fi
+
+    if [[ -d "$CHANNEL_INSTALL_DIR/.git" ]]; then
+        echo "🔄 Updating existing channel repository in $CHANNEL_INSTALL_DIR..."
+        git -C "$CHANNEL_INSTALL_DIR" fetch --tags --quiet || true
+    else
+        echo "📥 Cloning Bushel repository into $CHANNEL_INSTALL_DIR..."
+        rm -rf "$CHANNEL_INSTALL_DIR"
+        mkdir -p "$(dirname "$CHANNEL_INSTALL_DIR")"
+        if ! git clone --quiet "$REPO_URL" "$CHANNEL_INSTALL_DIR"; then
+            echo "❌ Could not clone $REPO_URL (set BUSHEL_REPO_URL to override)." >&2
+            exit 1
+        fi
+    fi
+
+    if [[ -n "$TARGET_TAG" ]]; then
+        if git -C "$CHANNEL_INSTALL_DIR" rev-parse -q --verify "refs/tags/$TARGET_TAG" &>/dev/null; then
+            git -C "$CHANNEL_INSTALL_DIR" checkout --quiet "$TARGET_TAG"
+            echo "🏷️  Checked out channel '$TARGET_CHANNEL' tag: $TARGET_TAG"
+        fi
+    fi
 fi
 
-# 4. Ensure Git & Python3 are available
-if ! command -v git &>/dev/null; then
-    echo "📦 Installing Git via Homebrew..."
-    brew install git
+# Restore preserved user group_vars/all.yml if it existed prior to bootstrap
+if [[ -n "$BACKUP_VARS" ]] && [[ -f "$BACKUP_VARS" ]]; then
+    cp "$BACKUP_VARS" "$CHANNEL_INSTALL_DIR/group_vars/all.yml"
+    rm -f "$BACKUP_VARS"
 fi
 
-if ! command -v python3 &>/dev/null; then
-    echo "🐍 Installing Python via Homebrew..."
-    brew install python
+# Ensure release_channel in the installed channel's group_vars/all.yml matches TARGET_CHANNEL
+if [[ -f "$CHANNEL_INSTALL_DIR/group_vars/all.yml" ]] && command -v python3 &>/dev/null; then
+    PYTHONPATH="$CHANNEL_INSTALL_DIR/cli" python3 -c "
+from channel_manager import update_channel_settings
+update_channel_settings(channel='$TARGET_CHANNEL', vars_file='$CHANNEL_INSTALL_DIR/group_vars/all.yml')
+"
 fi
 
-# 5. Ensure Ansible is installed
-if ! command -v ansible-playbook &>/dev/null; then
-    echo "📦 Installing Ansible via Homebrew..."
-    brew install ansible
+chmod +x "$CHANNEL_INSTALL_DIR/bushel" \
+         "$CHANNEL_INSTALL_DIR/scripts/bootstrap.sh" \
+         "$CHANNEL_INSTALL_DIR/scripts/run_cleanup.sh" \
+         "$CHANNEL_INSTALL_DIR/scripts/generate_html_report.py" \
+         "$CHANNEL_INSTALL_DIR/scripts/check_sensitive.py" \
+         "$CHANNEL_INSTALL_DIR/scripts/pre-commit.hook"
+
+# Record active channel for the global CLI
+printf "%s\n" "$TARGET_CHANNEL" > "$ACTIVE_CHANNEL_FILE"
+
+# 7. Install standalone `bushel` wrapper into ~/.local/bin/bushel (NOT a symlink to dev repo)
+rm -f "$HOME/.local/bin/bushel"
+cat << 'EOF' > "$HOME/.local/bin/bushel"
+#!/usr/bin/env bash
+# Standalone global Bushel CLI entrypoint (managed by bootstrap.sh)
+# Dispatches to the active release channel in ~/.local/share/bushel/channels/<channel>
+# so local repository development remains completely isolated.
+set -e
+
+BUSHEL_SHARE_DIR="${BUSHEL_SHARE_DIR:-$HOME/.local/share/bushel}"
+ACTIVE_CHANNEL_FILE="$BUSHEL_SHARE_DIR/active_channel"
+
+if [[ -n "${BUSHEL_CHANNEL:-}" ]]; then
+    CHANNEL="$BUSHEL_CHANNEL"
+elif [[ -f "$ACTIVE_CHANNEL_FILE" ]]; then
+    CHANNEL="$(tr -d '[:space:]' < "$ACTIVE_CHANNEL_FILE")"
 else
-    echo "✅ Ansible is already installed ($(ansible --version | head -n 1))."
+    CHANNEL="stable"
+fi
+[[ -z "$CHANNEL" ]] && CHANNEL="stable"
+
+CHANNEL_DIR="$BUSHEL_SHARE_DIR/channels/$CHANNEL"
+if [[ ! -x "$CHANNEL_DIR/bushel" ]]; then
+    echo "❌ Bushel channel '$CHANNEL' is not installed at $CHANNEL_DIR" >&2
+    echo "💡 Run 'bootstrap.sh --channel $CHANNEL' to initialize this channel." >&2
+    exit 1
 fi
 
-# 6. Install Ansible Galaxy Collections & Link `bushel` CLI into ~/.local/bin
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORKSPACE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-cd "$WORKSPACE_DIR" || exit 1
+export BUSHEL_ENV="global"
+export BUSHEL_CHANNEL="$CHANNEL"
+export BUSHEL_STATE_DIR="${BUSHEL_STATE_DIR:-$HOME/.local/state/bushel}"
+export BUSHEL_REPORTS_DIR="${BUSHEL_REPORTS_DIR:-$HOME/.local/share/bushel/reports}"
+exec "$CHANNEL_DIR/bushel" "$@"
+EOF
+chmod +x "$HOME/.local/bin/bushel"
+echo "🔗 Installed standalone global CLI launcher: $HOME/.local/bin/bushel (active channel: $TARGET_CHANNEL)"
 
-chmod +x "$WORKSPACE_DIR/bushel" "$WORKSPACE_DIR/scripts/check_sensitive.py" "$WORKSPACE_DIR/scripts/pre-commit.hook"
-ln -sf "$WORKSPACE_DIR/bushel" "$HOME/.local/bin/bushel"
-echo "🔗 Installed CLI command: $HOME/.local/bin/bushel -> $WORKSPACE_DIR/bushel"
-
-if [[ -d "$WORKSPACE_DIR/.git/hooks" ]]; then
-    cp "$WORKSPACE_DIR/scripts/pre-commit.hook" "$WORKSPACE_DIR/.git/hooks/pre-commit"
-    chmod +x "$WORKSPACE_DIR/.git/hooks/pre-commit"
-    echo "🔒 Installed Git pre-commit security hook (.git/hooks/pre-commit)"
-fi
-
-if [[ -f "requirements.yml" ]]; then
+# 8. Install Ansible Galaxy Collections if ansible-galaxy is available
+if [[ "$SKIP_DEPS" == "false" ]] && [[ -f "$CHANNEL_INSTALL_DIR/requirements.yml" ]] && command -v ansible-galaxy &>/dev/null; then
     echo "📦 Installing Ansible Galaxy collections from requirements.yml..."
-    ansible-galaxy collection install -r requirements.yml --upgrade
+    ansible-galaxy collection install -r "$CHANNEL_INSTALL_DIR/requirements.yml" --upgrade
 fi
 
-# 7. Run Full Setup Playbook if --full or --setup flag is passed
-if [[ "${1:-}" == "--setup" ]] || [[ "${1:-}" == "--full" ]]; then
-    echo "🚀 Running initial macOS Blueprint Setup playbook..."
-    ./bushel setup "${@:2}"
+# 9. Run Full Setup Playbook ONLY if --setup or --full flag was explicitly passed
+if [[ "$RUN_SETUP" == "true" ]]; then
+    echo "🚀 Running initial macOS Blueprint Setup playbook (channel: $TARGET_CHANNEL)..."
+    "$HOME/.local/bin/bushel" setup "${FORWARD_ARGS[@]}"
 fi
 
-echo "================================================"
-echo "✅ Bootstrap complete! Run 'bushel' for TUI, 'bushel gui' for GUI, or 'bushel --help' for CLI."
+echo "============================================================="
+echo "✅ Bootstrap complete!"
+echo "   • Global CLI   : bushel (runs channel '$TARGET_CHANNEL' from $CHANNEL_INSTALL_DIR)"
+if [[ -n "$LOCAL_REPO_DIR" ]]; then
+    echo "   • Local Dev CLI: ./bushel (isolated to $LOCAL_REPO_DIR)"
+fi
+echo "   • Launch TUI   : bushel"
+echo "   • Launch GUI   : bushel gui"
+echo "   • Check Status : bushel status"

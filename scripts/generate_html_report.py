@@ -20,7 +20,7 @@ HOME = os.path.expanduser("~")
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_CONFIG_PATH = os.path.join(REPO_ROOT, "group_vars", "all.yml")
 
-REPORTS_DIR = os.path.join(HOME, ".local", "share", "mac-os-setup", "reports")
+REPORTS_DIR = os.path.join(HOME, ".local", "share", "bushel", "reports")
 RETENTION_DAYS = 5
 LARGE_FILE_THRESHOLD_MB = 100
 LARGE_FOLDER_THRESHOLD_MB = 500
@@ -204,11 +204,22 @@ def load_config_from_yaml(filepath):
 def get_active_config():
     """Load configuration from all.yml and environment with fallback to defaults."""
     cfg = load_config_from_yaml(DEFAULT_CONFIG_PATH)
-    
-    reports_dir = cfg.get("reports_dir", REPORTS_DIR)
-    if isinstance(reports_dir, str):
-        reports_dir = reports_dir.replace("{{ user_home }}", HOME).replace("$HOME", HOME)
-        reports_dir = os.path.expanduser(reports_dir)
+
+    if os.environ.get("BUSHEL_REPORTS_DIR"):
+        reports_dir = os.path.expanduser(os.environ["BUSHEL_REPORTS_DIR"])
+    else:
+        reports_dir = cfg.get("reports_dir", REPORTS_DIR)
+        if isinstance(reports_dir, str):
+            reports_dir = reports_dir.replace("{{ user_home }}", HOME).replace("$HOME", HOME)
+            reports_dir = os.path.expanduser(reports_dir)
+        # If running from a local dev checkout (not ~/.local/share/bushel/channels), isolate reports in .bushel/reports
+        global_ch_root = os.path.realpath(os.path.join(HOME, ".local", "share", "bushel", "channels"))
+        real_repo = os.path.realpath(REPO_ROOT)
+        if os.environ.get("BUSHEL_ENV") == "local" or not (
+            real_repo.startswith(global_ch_root + os.sep) or real_repo == global_ch_root
+        ):
+            if os.environ.get("BUSHEL_ENV") != "global":
+                reports_dir = os.path.join(REPO_ROOT, ".bushel", "reports")
         
     retention_days = int(cfg.get("report_retention_days", RETENTION_DAYS))
     file_threshold = int(cfg.get("large_file_threshold_mb", LARGE_FILE_THRESHOLD_MB))

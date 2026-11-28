@@ -11,20 +11,28 @@
     - "{{ user_home }}/.local/etc"
     - "{{ user_home }}/.local/share"
     - "{{ user_home }}/.local/share/man"
-    - "{{ user_home }}/.local/share/mac-os-setup/reports"
+    - "{{ user_home }}/.local/share/bushel/reports"
+    - "{{ user_home }}/.local/share/bushel/channels"
     - "{{ user_home }}/.local/state"
-    - "{{ user_home }}/.local/state/mac-os-setup/logs"
+    - "{{ user_home }}/.local/state/bushel/logs"
+    - "{{ reports_dir }}"
+    - "{{ logs_dir }}"
     - "{{ user_home }}/Library/Fonts"
     - "{{ user_home }}/.zshrc.d"
   when: not (dry_run | default(false))
 
-- name: "Install bushel CLI symlink into ~/.local/bin/bushel"
-  ansible.builtin.file:
-    src: "{{ playbook_dir }}/../bushel"
-    dest: "{{ user_home }}/.local/bin/bushel"
-    state: link
-    force: true
-  when: not (dry_run | default(false))
+- name: "Check if global ~/.local/bin/bushel standalone launcher exists"
+  ansible.builtin.stat:
+    path: "{{ user_home }}/.local/bin/bushel"
+  register: bushel_bin_stat
+
+- name: "Ensure isolated channel runtime and standalone ~/.local/bin/bushel launcher are installed"
+  ansible.builtin.command: >
+    "{{ playbook_dir }}/../scripts/bootstrap.sh" --skip-deps --channel "{{ release_channel | default('stable') }}"
+  changed_when: true
+  when: >
+    not (dry_run | default(false)) and
+    ((bushel_env | default('local')) == 'global' or not bushel_bin_stat.stat.exists or bushel_bin_stat.stat.islnk | default(false))
 
 - name: "Install Nerd Fonts via Homebrew Cask (state: present)"
   community.general.homebrew_cask:

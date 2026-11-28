@@ -1,7 +1,8 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-10-31T16:00:00Z",
+  "updated_at": "2026-10-31T21:30:00Z",
   "repository": "https://github.com/AndyG-0/bushel",
+  "bootstrap_url": "https://andyg-0.github.io/bushel/bootstrap.sh",
   "default_channel": "stable",
   "channels": {
     "stable": {

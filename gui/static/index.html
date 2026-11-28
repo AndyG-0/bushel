@@ -13,17 +13,19 @@
       <div class="brand">
         <span class="brand-icon">🍎</span>
         <div>
-          <h1>macOS Suite</h1>
-          <p class="subtitle">Blueprint • CLI &amp; GUI Parity</p>
+          <h1>Bushel</h1>
+          <p class="subtitle">CLI • TUI • GUI Parity</p>
         </div>
       </div>
 
       <nav class="nav-menu">
         <button class="nav-btn active" data-tab="overview">📊 Overview &amp; Status</button>
+        <button class="nav-btn" data-tab="upgrades">🔄 Upgrades</button>
         <button class="nav-btn" data-tab="blueprint">🛠️ Core Blueprint</button>
         <button class="nav-btn" data-tab="optional">🧩 Optional Installs</button>
         <button class="nav-btn" data-tab="storage">🧹 Storage &amp; Cleanup</button>
         <button class="nav-btn" data-tab="automation">📡 Channels &amp; Automation</button>
+        <button class="nav-btn" data-tab="backup">💾 Backup &amp; Restore</button>
         <button class="nav-btn" data-tab="logs">📜 Logs &amp; Run History</button>
       </nav>
 
@@ -43,7 +45,7 @@
         </div>
         <div class="top-actions">
           <button class="btn btn-secondary" onclick="refreshAll()">🔄 Refresh</button>
-          <a class="btn btn-secondary" href="/report" target="_blank">📊 HTML Disk Report</a>
+          <button class="btn btn-secondary" onclick="generateReport()">📊 HTML Disk Report</button>
           <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', null, false)">🛠️ Initial Setup</button>
           <button class="btn btn-primary" onclick="triggerPlaybook('site.yml', null, false)">▶️ Run Playbook</button>
         </div>
@@ -51,7 +53,7 @@
 
       <div id="toast-banner" class="toast hidden"></div>
 
-      <!-- TAB 1: OVERVIEW -->
+      <!-- TAB: OVERVIEW -->
       <section id="tab-overview" class="tab-panel active">
         <div class="kpi-grid">
           <div class="card kpi-card">
@@ -73,6 +75,16 @@
             <span class="kpi-label">Homebrew Auto-Update</span>
             <div id="kpi-brew-value" class="kpi-value">ENABLED</div>
             <p id="kpi-brew-meta" class="muted">Brew manages package updates</p>
+          </div>
+          <div class="card kpi-card">
+            <span class="kpi-label">Daily Scheduler</span>
+            <div id="kpi-schedule-value" class="kpi-value">--</div>
+            <p id="kpi-schedule-meta" class="muted">--</p>
+          </div>
+          <div class="card kpi-card">
+            <span class="kpi-label">Backup</span>
+            <div id="kpi-backup-value" class="kpi-value">--</div>
+            <p id="kpi-backup-meta" class="muted">--</p>
           </div>
         </div>
 
@@ -103,7 +115,36 @@
         </div>
       </section>
 
-      <!-- TAB 2: CORE BLUEPRINT -->
+      <!-- TAB: UPGRADES -->
+      <section id="tab-upgrades" class="tab-panel">
+        <div class="card">
+          <div class="card-header-row">
+            <div>
+              <h3>🔄 Upgrades &amp; Software Maintenance</h3>
+              <p class="muted">Pick the package managers to upgrade (<code>bushel update TARGET…</code>). macOS system updates are opt-in.</p>
+            </div>
+            <div class="button-row">
+              <button class="btn btn-secondary" onclick="toggleAllUpgradeTargets()">☑️ Toggle All</button>
+              <button class="btn btn-secondary" onclick="scanOutdated()">🔍 Scan Outdated</button>
+              <button class="btn btn-secondary" onclick="runSelectedUpgrades(true)">🧪 Dry-Run Selected</button>
+              <button class="btn btn-primary" onclick="runSelectedUpgrades(false)">⬆️ Upgrade Selected</button>
+            </div>
+          </div>
+          <div id="upgrade-targets-list" class="checklist"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header-row">
+            <h3>🔍 Outdated Software Scan</h3>
+            <span id="outdated-scan-status" class="muted">Not scanned yet</span>
+          </div>
+          <div id="outdated-results" class="outdated-results">
+            <p class="muted">Click <strong>Scan Outdated</strong> to check Homebrew, Mac App Store, Microsoft AutoUpdate, pipx, uv and softwareupdate.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: CORE BLUEPRINT -->
       <section id="tab-blueprint" class="tab-panel">
         <div class="card">
           <div class="card-header-row">
@@ -112,12 +153,21 @@
               <p class="muted">Shell (Oh My Zsh + Powerlevel10k/11k + Nerd Fonts), All Major Languages, Podman, VS Code + Extensions, and Core CLI tools.</p>
             </div>
             <div class="button-row">
-              <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', ['shell','fonts'], false)">🐚 Setup Shell &amp; Fonts</button>
-              <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', ['languages'], false)">💻 Setup Languages</button>
-              <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', ['vscode'], false)">📘 Setup VS Code</button>
-              <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', ['podman'], false)">🐳 Setup Podman</button>
-              <button class="btn btn-primary" onclick="triggerPlaybook('setup.yml', ['core'], false)">🚀 Provision All Core</button>
+              <button class="btn btn-secondary" onclick="toggleAllBlueprintItems()">☑️ Toggle All</button>
+              <button class="btn btn-secondary" onclick="refreshCatalog()">🔄 Refresh Status</button>
+              <button class="btn btn-secondary" onclick="provisionSelectedBlueprint(true)">🧪 Dry-Run Selected</button>
+              <button class="btn btn-primary" onclick="provisionSelectedBlueprint(false)">🚀 Provision Selected</button>
+              <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', null, false)">🧱 Full setup.yml</button>
             </div>
+          </div>
+          <div class="button-row preset-row">
+            <span class="muted">Presets:</span>
+            <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', ['core'], false)">Core</button>
+            <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', ['shell','fonts'], false)">🐚 Shell &amp; Fonts</button>
+            <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', ['languages'], false)">💻 Languages</button>
+            <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', ['vscode'], false)">📘 VS Code</button>
+            <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', ['podman'], false)">🐳 Podman</button>
+            <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', ['optional'], false)">🧩 Optional</button>
           </div>
           <div id="core-blueprint-grid" class="catalog-grid"></div>
         </div>
@@ -128,7 +178,7 @@
         </div>
       </section>
 
-      <!-- TAB 3: OPTIONAL INSTALLS -->
+      <!-- TAB: OPTIONAL INSTALLS -->
       <section id="tab-optional" class="tab-panel">
         <div class="card">
           <div class="card-header-row">
@@ -138,14 +188,17 @@
             </div>
             <div class="button-row">
               <input type="text" id="optional-search" class="input" placeholder="Filter optional apps..." oninput="renderOptionalCatalog()" />
-              <button class="btn btn-primary" onclick="installOptionalPackages(false)">📦 Install Enabled Optional Apps</button>
+              <button class="btn btn-secondary" onclick="bulkSetVisibleOptional(true)">✓ Enable Visible</button>
+              <button class="btn btn-secondary" onclick="bulkSetVisibleOptional(false)">○ Disable Visible</button>
+              <button class="btn btn-secondary" onclick="installOptionalPackages(true)">🧪 Dry-Run Install</button>
+              <button class="btn btn-primary" onclick="installOptionalPackages(false)">📦 Install Enabled</button>
             </div>
           </div>
           <div id="optional-catalog-grid" class="catalog-grid"></div>
         </div>
       </section>
 
-      <!-- TAB 4: STORAGE & CLEANUP -->
+      <!-- TAB: STORAGE & CLEANUP -->
       <section id="tab-storage" class="tab-panel">
         <div class="card">
           <div class="card-header-row">
@@ -154,6 +207,8 @@
               <p class="muted">Select cache, container, Xcode, and temporary file categories to clean.</p>
             </div>
             <div class="button-row">
+              <button class="btn btn-secondary" onclick="rescanStorage()">🔄 Rescan Sizes</button>
+              <button class="btn btn-secondary" onclick="generateReport()">📊 HTML Report</button>
               <button class="btn btn-secondary" onclick="runSelectedCleanup(true)">🔍 Preview Selected (Dry-Run)</button>
               <button class="btn btn-success" onclick="runSelectedCleanup(false)">🧹 Clean Selected Categories</button>
             </div>
@@ -162,7 +217,7 @@
         </div>
       </section>
 
-      <!-- TAB 5: CHANNELS, BREW AUTO-UPDATE & SCHEDULER -->
+      <!-- TAB: CHANNELS, BREW AUTO-UPDATE & SCHEDULER -->
       <section id="tab-automation" class="tab-panel">
         <div class="two-col">
           <!-- Release Channels -->
@@ -170,7 +225,7 @@
             <h3>📡 Release Channels (GitHub Pages Manifest)</h3>
             <p class="muted">Select a release channel mapped via <code>channels.json</code> on GitHub Pages.</p>
             <div class="form-group">
-              <label>Active Channel</label>
+              <label for="channel-select">Active Channel</label>
               <select id="channel-select" class="input" onchange="changeChannel(this.value)">
                 <option value="stable">stable (Production)</option>
                 <option value="test">test (Staging / RC)</option>
@@ -179,9 +234,11 @@
             </div>
             <div id="channel-details-box" class="info-box"></div>
             <div class="button-row">
+              <button class="btn btn-secondary" onclick="syncChannelNow(false, true)">🧪 Dry-Run Sync</button>
               <button class="btn btn-secondary" onclick="syncChannelNow(false)">🔄 Sync Git Tag Only</button>
               <button class="btn btn-primary" onclick="syncChannelNow(true)">🚀 Sync Git Tag &amp; Rerun Setup</button>
             </div>
+            <ul id="channel-sync-steps" class="step-list"></ul>
           </div>
 
           <!-- Homebrew Auto-Update -->
@@ -201,7 +258,7 @@
               <span>Automatically Prune Old Caches (<code>brew cleanup --prune=all</code>)</span>
             </label>
             <div class="form-group">
-              <label>Update Interval (Seconds)</label>
+              <label for="brew-interval-input">Update Interval (Seconds)</label>
               <input type="number" id="brew-interval-input" class="input" value="86400" min="3600" step="3600" />
             </div>
             <div class="button-row">
@@ -218,7 +275,7 @@
           <div class="two-col">
             <div>
               <div class="form-group">
-                <label>Daily Execution Time (24h HH:MM or 12h AM/PM)</label>
+                <label for="schedule-time-input">Daily Execution Time (24h HH:MM or 12h AM/PM)</label>
                 <input type="text" id="schedule-time-input" class="input" placeholder="09:00" />
               </div>
               <p id="schedule-daemon-status" class="muted">Daemon status: checking...</p>
@@ -243,14 +300,269 @@
             </div>
           </div>
           <div class="button-row">
+            <button class="btn btn-secondary" onclick="saveScheduleSettings(false)">💾 Save Only</button>
             <button class="btn btn-primary" onclick="saveScheduleSettings(true)">✅ Save &amp; Reload LaunchAgent</button>
             <button class="btn btn-danger" onclick="unloadScheduleDaemon()">🛑 Unload / Disable Daemon</button>
+          </div>
+
+          <details id="daemon-log-details" class="log-details" ontoggle="if (this.open) loadDaemonLog()">
+            <summary>📜 View Scheduled Daemon Log</summary>
+            <div class="card-header-row">
+              <span id="daemon-log-path" class="muted"></span>
+              <button class="btn btn-secondary" onclick="loadDaemonLog()">🔄 Reload</button>
+            </div>
+            <pre id="daemon-log-console" class="log-console">Loading...</pre>
+          </details>
+        </div>
+      </section>
+      <!-- TAB: BACKUP & RESTORE -->
+      <section id="tab-backup" class="tab-panel">
+        <details id="bk-wizard" class="card wizard">
+          <summary class="wizard-summary">
+            <h3>🧭 Set Up Backups</h3>
+            <span id="bk-wizard-badge" class="pill pill-neutral">…</span>
+            <span class="muted">Same as <code>bushel backup setup</code> and TUI [7] → [U]</span>
+          </summary>
+          <ul id="bk-checklist" class="setup-checklist"></ul>
+          <ol class="stepper" id="bk-stepper">
+            <li data-step="0">Destination</li><li data-step="1">What to back up</li><li data-step="2">Secrets</li>
+            <li data-step="3">Schedule</li><li data-step="4">Review &amp; finish</li>
+          </ol>
+
+          <div class="wizard-step" data-step="0">
+            <p class="muted">Where should backups go? Add more than one (e.g. NAS for everything + a cloud folder for essentials).</p>
+            <div class="form-inline">
+              <div class="form-group"><label for="wz-type">Type</label>
+                <select id="wz-type" class="input" onchange="wizardTypeChanged()">
+                  <option value="smb">NAS / SMB share</option><option value="folder">Folder / external drive</option>
+                  <option value="icloud">iCloud Drive</option><option value="onedrive">OneDrive</option>
+                </select></div>
+              <div class="form-group grow"><label for="wz-target" id="wz-target-label">SMB URL</label>
+                <input id="wz-target" class="input" placeholder="smb://host/share/Bushel" /></div>
+              <div class="form-group"><label for="wz-name">Name</label><input id="wz-name" class="input" placeholder="nas" /></div>
+              <div class="form-group"><label for="wz-profile">Profile</label>
+                <select id="wz-profile" class="input"><option value="full">full</option><option value="essentials">essentials</option></select></div>
+            </div>
+            <div class="button-row">
+              <button class="btn btn-secondary" onclick="wizardProbe()">🧪 Test</button>
+              <button class="btn btn-primary" onclick="wizardAddDest()">➕ Add to setup</button>
+            </div>
+            <div id="wz-probe" class="info-box hidden"></div>
+            <div id="wz-dests" class="badge-list"></div>
+          </div>
+
+          <div class="wizard-step" data-step="1">
+            <p class="muted">Software isn't copied: it's reinstalled from the inventory. <em>essentials</em> destinations only get essential categories.</p>
+            <div id="wz-categories" class="checklist"></div>
+            <div class="form-group"><label for="wz-ws-roots">Workspace folders (one per line)</label>
+              <textarea id="wz-ws-roots" class="input" rows="2"></textarea></div>
+            <label class="toggle-row"><input type="checkbox" id="wz-ws-gitignore" /><span>Skip files ignored by each repo's <code>.gitignore</code></span></label>
+          </div>
+
+          <div class="wizard-step" data-step="2">
+            <p id="wz-pass-status" class="muted"></p>
+            <div class="form-inline">
+              <div class="form-group grow"><label for="wz-pass">Passphrase (min 12 chars)</label><input id="wz-pass" type="password" class="input" autocomplete="new-password" /></div>
+              <div class="form-group grow"><label for="wz-pass2">Repeat</label><input id="wz-pass2" type="password" class="input" autocomplete="new-password" /></div>
+            </div>
+            <label class="toggle-row"><input type="checkbox" id="wz-no-secrets" /><span>Don't back up secrets (turn the category off)</span></label>
+            <p class="muted"><strong>Save the passphrase in a password manager too:</strong> the new Mac needs it to restore.</p>
+          </div>
+
+          <div class="wizard-step" data-step="3">
+            <div class="form-inline">
+              <div class="form-group"><label for="wz-frequency">How often</label>
+                <select id="wz-frequency" class="input"><option value="hourly">hourly</option><option value="daily">daily</option><option value="weekly">weekly</option><option value="off">off (manual only)</option></select></div>
+              <div class="form-group"><label for="wz-time">Time</label><input id="wz-time" class="input" placeholder="02:00" /></div>
+              <div class="form-group"><label for="wz-weekday">Weekday (weekly)</label>
+                <select id="wz-weekday" class="input">
+                  <option value="0">Sunday</option><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option>
+                  <option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option>
+                </select></div>
+            </div>
+            <label class="toggle-row"><input type="checkbox" id="wz-catchup" checked /><span><strong>Catch up missed runs</strong> as soon as the Mac is back on</span></label>
+            <p id="wz-launcher" class="muted small"></p>
+          </div>
+
+          <div class="wizard-step" data-step="4">
+            <div id="wz-review" class="info-box"></div>
+            <div class="button-row">
+              <button class="btn btn-secondary" onclick="wizardFinish('none')">💾 Save only</button>
+              <button class="btn btn-secondary" onclick="wizardFinish('dry')">🔍 Save &amp; dry-run</button>
+              <button class="btn btn-success" onclick="wizardFinish('full')">💾 Save &amp; back up now</button>
+            </div>
+          </div>
+
+          <div class="button-row wizard-nav">
+            <button class="btn btn-secondary" id="wz-back" onclick="wizardGo(-1)">← Back</button>
+            <button class="btn btn-primary" id="wz-next" onclick="wizardGo(1)">Next →</button>
+          </div>
+        </details>
+
+        <div class="card">
+          <div class="card-header-row">
+            <div>
+              <h3>💾 Targeted Backup</h3>
+              <p class="muted">Configs, encrypted secrets, a software inventory (reinstalled, not copied) and smart workspace copies.
+                Same as <code>bushel backup …</code>. Config: <code id="bk-config-path"></code></p>
+            </div>
+            <div class="button-row">
+              <button class="btn btn-secondary" onclick="loadBackupTab()">🔄 Refresh</button>
+              <button class="btn btn-secondary" onclick="backupAudit()">🔎 Migration Audit</button>
+              <button class="btn btn-secondary" onclick="backupVerify()">🧪 Verify</button>
+              <button class="btn btn-secondary" onclick="backupRun(true)">🔍 Dry-Run</button>
+              <button class="btn btn-success" onclick="backupRun(false)">💾 Back Up Now</button>
+            </div>
+          </div>
+          <div id="bk-summary" class="info-box">Loading…</div>
+        </div>
+
+        <div class="card">
+          <h3>📁 Destinations</h3>
+          <p class="muted">Use several at once, e.g. a NAS (full) plus a cloud folder (essentials: configs, secrets &amp; inventory only).</p>
+          <div class="table-wrap">
+            <table class="history-table">
+              <thead><tr><th>On</th><th>Name</th><th>Type</th><th>Profile</th><th>Target</th><th>Last OK</th><th>Status</th><th></th></tr></thead>
+              <tbody id="bk-dest-tbody"></tbody>
+            </table>
+          </div>
+          <div class="form-inline" style="margin-top:14px">
+            <div class="form-group"><label for="bk-dest-name">Name</label><input id="bk-dest-name" class="input" placeholder="nas" /></div>
+            <div class="form-group"><label for="bk-dest-type">Type</label>
+              <select id="bk-dest-type" class="input" onchange="backupDestTypeChanged()">
+                <option value="smb">NAS / SMB share</option>
+                <option value="folder">Folder / external drive</option>
+                <option value="icloud">iCloud Drive</option>
+                <option value="onedrive">OneDrive</option>
+              </select></div>
+            <div class="form-group grow"><label for="bk-dest-target" id="bk-dest-target-label">SMB URL</label>
+              <input id="bk-dest-target" class="input" placeholder="smb://host/share/Bushel" /></div>
+            <div class="form-group"><label for="bk-dest-profile">Profile</label>
+              <select id="bk-dest-profile" class="input"><option value="">default</option><option value="full">full</option><option value="essentials">essentials</option></select></div>
+            <div class="form-group"><label for="bk-dest-keep">Keep changed (days)</label><input id="bk-dest-keep" type="number" min="0" class="input" value="30" /></div>
+            <button class="btn btn-primary" onclick="backupAddDest()">➕ Add</button>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <h3>⏰ Backup Schedule</h3>
+            <p class="muted">LaunchAgent <code>io.bushel.backup</code>. Catch-up runs a missed backup (Mac off/asleep, NAS unreachable) as soon as possible.</p>
+            <div class="form-inline">
+              <div class="form-group"><label for="bk-sch-frequency">Frequency</label>
+                <select id="bk-sch-frequency" class="input"><option value="hourly">hourly</option><option value="daily">daily</option><option value="weekly">weekly</option></select></div>
+              <div class="form-group"><label for="bk-sch-time">Time</label><input id="bk-sch-time" class="input" placeholder="02:00" /></div>
+              <div class="form-group"><label for="bk-sch-weekday">Weekday (weekly)</label>
+                <select id="bk-sch-weekday" class="input">
+                  <option value="0">Sunday</option><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option>
+                  <option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option>
+                </select></div>
+            </div>
+            <label class="toggle-row"><input type="checkbox" id="bk-sch-enabled" /><span>Scheduled backups enabled</span></label>
+            <label class="toggle-row"><input type="checkbox" id="bk-sch-catchup" /><span><strong>Catch up missed runs</strong> (run at login/wake and retry hourly)</span></label>
+            <label class="toggle-row"><input type="checkbox" id="bk-sch-ac" /><span>Only run scheduled backups on AC power</span></label>
+            <p id="bk-sch-status" class="muted"></p>
+            <div class="button-row">
+              <button class="btn btn-primary" onclick="backupSaveSchedule()">✅ Save &amp; Load LaunchAgent</button>
+            </div>
+            <details class="log-details" ontoggle="if (this.open) backupLoadLog()">
+              <summary>📄 Backup log</summary>
+              <pre id="bk-log-console" class="log-console">Loading…</pre>
+            </details>
+          </div>
+
+          <div class="card">
+            <h3>🗂 Categories</h3>
+            <p class="muted"><em>essentials</em> destinations only receive the categories marked essential.</p>
+            <div id="bk-categories" class="checklist"></div>
+            <div class="button-row"><button class="btn btn-primary" onclick="backupSaveCategories()">💾 Save Categories</button></div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <h3>💻 Smart Workspace Backup</h3>
+            <p class="muted">Dependency/build folders are skipped (list on the right). A per-folder ignore file (gitignore syntax) works in any backed-up folder.</p>
+            <div class="form-group"><label for="bk-ws-roots">Workspace roots (one per line)</label>
+              <textarea id="bk-ws-roots" class="input" rows="3"></textarea></div>
+            <label class="toggle-row"><input type="checkbox" id="bk-ws-gitignore" /><span>Respect each repository's <code>.gitignore</code></span></label>
+            <div class="form-group"><label for="bk-ws-ignorefile">Per-folder ignore file name</label>
+              <input id="bk-ws-ignorefile" class="input" placeholder=".bushelignore" /></div>
+            <div class="button-row"><button class="btn btn-primary" onclick="backupSaveWorkspaces()">💾 Save Workspace Settings</button></div>
+          </div>
+
+          <div class="card">
+            <h3>🚫 Dependency Excludes</h3>
+            <p class="muted">Gitignore-style patterns from <code id="bk-excludes-path"></code> (pre-filled with well-known folders).</p>
+            <textarea id="bk-excludes" class="input mono" rows="12"></textarea>
+            <div class="button-row">
+              <button class="btn btn-primary" onclick="backupSaveExcludes()">💾 Save Excludes</button>
+              <button class="btn btn-danger" onclick="backupResetExcludes()">↺ Reset to Defaults</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <h3>🔐 Encrypted Secrets Bundle</h3>
+            <p class="muted">SSH/GPG keys, cloud credentials and <code>.env</code> files go into an AES-256 encrypted disk image, never plain copies.
+              The passphrase is kept in your login Keychain for scheduled runs. <strong>Also save it in a password manager</strong>: the new Mac needs it.</p>
+            <p id="bk-pass-status" class="muted"></p>
+            <div class="form-inline">
+              <div class="form-group grow"><label for="bk-pass">New passphrase (min 12 chars)</label><input id="bk-pass" type="password" class="input" autocomplete="new-password" /></div>
+              <div class="form-group grow"><label for="bk-pass2">Repeat</label><input id="bk-pass2" type="password" class="input" autocomplete="new-password" /></div>
+              <button class="btn btn-primary" onclick="backupSetPassphrase()">🔑 Save to Keychain</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>♻️ Restore onto this Mac</h3>
+            <p class="muted">Same as <code>bushel restore</code>. Existing files that differ are kept as <code>*.bushel-pre-restore</code>.</p>
+            <div class="form-inline">
+              <div class="form-group grow"><label for="rs-source">From (destination name, smb:// URL or folder)</label><input id="rs-source" class="input" /></div>
+              <div class="form-group"><label for="rs-machine">Machine ID</label><input id="rs-machine" class="input" placeholder="auto" /></div>
+            </div>
+            <div id="rs-categories" class="badge-list"></div>
+            <div class="form-group"><label for="rs-pass">Secrets passphrase (blank = Keychain, or skip secrets)</label><input id="rs-pass" type="password" class="input" autocomplete="off" /></div>
+            <label class="toggle-row"><input type="checkbox" id="rs-install" checked /><span>Reinstall software from the inventory (brew bundle, VS Code, pipx, uv, npm)</span></label>
+            <label class="toggle-row"><input type="checkbox" id="rs-overwrite" /><span>Overwrite without keeping <code>.bushel-pre-restore</code> copies</span></label>
+            <div class="button-row">
+              <button class="btn btn-secondary" onclick="backupRestore(true)">🔍 Restore Plan (Dry-Run)</button>
+              <button class="btn btn-success" onclick="backupRestore(false)">♻️ Restore</button>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- TAB 6: LOGS & RUN HISTORY -->
+      <!-- TAB: LOGS & RUN HISTORY -->
       <section id="tab-logs" class="tab-panel">
+        <div class="card">
+          <h3>▶️ Run a Playbook</h3>
+          <p class="muted">Same as <code>bushel run --playbook PB [--tags …] [--pull] [--dry-run]</code>.</p>
+          <div class="form-inline">
+            <div class="form-group">
+              <label for="custom-playbook-select">Playbook</label>
+              <select id="custom-playbook-select" class="input">
+                <option value="site.yml">site.yml (full)</option>
+                <option value="setup.yml">setup.yml</option>
+                <option value="cleanup.yml">cleanup.yml</option>
+                <option value="update.yml">update.yml</option>
+                <option value="schedule.yml">schedule.yml</option>
+              </select>
+            </div>
+            <div class="form-group grow">
+              <label for="custom-tags-input">Tags (comma-separated, optional)</label>
+              <input type="text" id="custom-tags-input" class="input" placeholder="e.g. shell,fonts" />
+            </div>
+            <label class="toggle-row"><input type="checkbox" id="custom-pull-toggle" /><span>Pull channel first</span></label>
+            <label class="toggle-row"><input type="checkbox" id="custom-dryrun-toggle" /><span>Dry-run</span></label>
+          </div>
+          <div class="button-row">
+            <button class="btn btn-primary" onclick="runCustomPlaybook()">▶️ Run</button>
+            <button class="btn btn-secondary" onclick="triggerPlaybook('site.yml', null, false, true)">📡 Pull &amp; Run site.yml</button>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-header-row">
             <div>
@@ -286,6 +598,21 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- Live run drawer -->
+  <div id="run-drawer" class="run-drawer hidden" aria-live="polite">
+    <div class="run-drawer-header">
+      <div>
+        <strong id="run-drawer-title">Running…</strong>
+        <span id="run-drawer-status" class="pill pill-info">RUNNING</span>
+      </div>
+      <div class="button-row">
+        <button class="btn btn-secondary" onclick="toggleRunDrawer()" id="run-drawer-toggle">▾ Collapse</button>
+        <button class="btn btn-secondary" onclick="closeRunDrawer()">✕ Close</button>
+      </div>
+    </div>
+    <pre id="run-drawer-console" class="log-console run-drawer-console"></pre>
   </div>
 
   <script src="/app.js"></script>

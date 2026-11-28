@@ -85,6 +85,7 @@ state/
 logs/
 *.log
 .mac-os-setup/
+.bushel/
 .local/
 tmp/
 temp/

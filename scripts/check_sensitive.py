@@ -5,6 +5,12 @@ Blocks commits containing:
   1. Private keys, API keys, tokens, or hardcoded credentials
   2. Hardcoded local machine user home paths (e.g., /Users/<real_username>/)
   3. Temporary files, logs, state files, bytecode, or generated HTML reports
+  4. Personal details: real email addresses, private LAN IPs, mDNS hostnames,
+     concrete NAS/SMB URLs, and any term in the untracked personal denylist
+     (~/.config/bushel/sensitive-denylist.txt or $BUSHEL_SENSITIVE_DENYLIST)
+
+Use --history to also scan every commit (author/committer lines, messages and
+patches) before publishing a repository.
 """
 
 import os
@@ -76,11 +82,56 @@ SECRET_PATTERNS = [
         ),
     ),
     (
+        "Personal Email Address",
+        # Placeholder/noreply domains are allowed
+        re.compile(
+            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9][A-Za-z0-9._%+-]*@(?!(?:[A-Za-z0-9-]+\.)*(?:example\.(?:com|org|net)|example|users\.noreply\.github\.com|anthropic\.com)\b)"
+            r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"
+        ),
+    ),
+    (
+        "Private LAN IP Address",
+        re.compile(r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b"),
+    ),
+    (
+        "mDNS / Bonjour Hostname (*.local)",
+        re.compile(r"(?<![./\w-])(?![A-Za-z0-9.-]*example)[A-Za-z0-9][A-Za-z0-9-]*\.local\b(?!/|\.[A-Za-z])"),
+    ),
+    (
+        "Concrete Network Share URL",
+        # smb://<host>/..., smb://host/..., smb://nas.example/... placeholders are allowed
+        re.compile(r"\b(?:smb|afp|nfs|cifs)://(?!<|\$|\{|[A-Za-z0-9.-]*example\b|(?:host|server|nas)[/:])"
+                   r"[A-Za-z0-9]"),
+    ),
+    (
         "Hardcoded Local macOS User Path (/Users/<username>)",
         # Allow generic placeholder `/Users/user/` used in unit test fixtures
         re.compile(r"/Users/(?!user/|\$USERNAME)[A-Za-z0-9._-]+/"),
     ),
 ]
+
+
+DENYLIST_ENV = "BUSHEL_SENSITIVE_DENYLIST"
+DEFAULT_DENYLIST_PATH = os.path.expanduser("~/.config/bushel/sensitive-denylist.txt")
+
+
+def load_denylist(path=None):
+    """Load personal terms (one per line, '#' comments) from the untracked denylist file.
+
+    The file lives outside the repository so the personal terms themselves are
+    never committed. Matching is case-insensitive substring matching.
+    """
+    path = path or os.environ.get(DENYLIST_ENV) or DEFAULT_DENYLIST_PATH
+    terms = []
+    try:
+        with open(os.path.expanduser(path), "r", encoding="utf-8") as f:
+            for raw in f:
+                term = raw.strip()
+                if term and not term.startswith("#"):
+                    terms.append(term.lower())
+    except OSError:
+        return []
+    return terms
 
 
 def is_forbidden_filename(rel_path):
@@ -93,10 +144,24 @@ def is_forbidden_filename(rel_path):
     return None
 
 
-def scan_text_content(content, rel_path=""):
+def scan_text_content(content, rel_path="", denylist=None):
     """Scan text content for secret patterns and return list of findings."""
     findings = []
+    denylist = denylist or []
     for line_num, line in enumerate(content.splitlines(), start=1):
+        lowered = line.lower()
+        # Denylist terms are never exempt, not even with nosec
+        for term in denylist:
+            if term in lowered:
+                findings.append(
+                    {
+                        "file": rel_path,
+                        "line": line_num,
+                        "rule": "Personal Denylist Term",
+                        "snippet": line.strip()[:120],
+                    }
+                )
+                break
         # Allow explicit nosec comment if needed in security unit tests
         if "nosec" in line:
             continue
@@ -113,7 +178,7 @@ def scan_text_content(content, rel_path=""):
     return findings
 
 
-def scan_file(filepath, rel_path=None):
+def scan_file(filepath, rel_path=None, denylist=None):
     """Scan a single file by path and content."""
     rel = rel_path or os.path.relpath(filepath, REPO_ROOT)
     issues = []
@@ -143,7 +208,46 @@ def scan_file(filepath, rel_path=None):
     except Exception:
         return issues
 
-    issues.extend(scan_text_content(text, rel_path=rel))
+    issues.extend(scan_text_content(text, rel_path=rel, denylist=denylist))
+    return issues
+
+
+def scan_git_history(denylist=None, cwd=None):
+    """Scan every commit's metadata, message and patch for sensitive content."""
+    res = subprocess.run(
+        [
+            "git", "log", "--all", "-p", "--no-color", "--no-ext-diff",
+            "--format=commit %H%nAuthor: %an <%ae>%nCommitter: %cn <%ce>%n%n%B",
+        ],
+        cwd=cwd or REPO_ROOT,
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
+    if res.returncode != 0:
+        return []
+    issues = []
+    commit = "?"
+    chunk = []
+
+    def flush():
+        if chunk:
+            for item in scan_text_content("\n".join(chunk), rel_path=f"history:{commit[:10]}", denylist=denylist):
+                # Line numbers are not meaningful inside a log dump
+                item["line"] = 0
+                issues.append(item)
+
+    for line in res.stdout.splitlines():
+        if line.startswith("commit ") and len(line) == 47:
+            flush()
+            chunk = []
+            commit = line[7:]
+            continue
+        # Diff headers (index lines, hunk markers) are noise
+        if line.startswith(("index ", "@@ ", "diff --git ")):
+            continue
+        chunk.append(line)
+    flush()
     return issues
 
 
@@ -177,6 +281,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Scan repository for secrets and temporary files.")
     parser.add_argument("--staged", action="store_true", help="Scan only git staged files (pre-commit mode)")
     parser.add_argument("--all", action="store_true", help="Scan all tracked and non-ignored files")
+    parser.add_argument("--history", action="store_true", help="Also scan every commit in git history")
+    parser.add_argument("--denylist", help=f"Personal denylist file (default: ${DENYLIST_ENV} or {DEFAULT_DENYLIST_PATH})")
     parser.add_argument("files", nargs="*", help="Specific files to scan")
     args = parser.parse_args(argv)
 
@@ -187,11 +293,14 @@ def main(argv=None):
     else:
         target_files = get_all_tracked_files()
 
+    denylist = load_denylist(args.denylist)
     all_issues = []
     for rel_path in target_files:
         abs_path = rel_path if os.path.isabs(rel_path) else os.path.join(REPO_ROOT, rel_path)
         rel_display = os.path.relpath(abs_path, REPO_ROOT)
-        all_issues.extend(scan_file(abs_path, rel_path=rel_display))
+        all_issues.extend(scan_file(abs_path, rel_path=rel_display, denylist=denylist))
+    if args.history:
+        all_issues.extend(scan_git_history(denylist=denylist))
 
     if all_issues:
         print("❌ SECURITY / PRE-COMMIT CHECK FAILED: Sensitive data or forbidden files detected!", file=sys.stderr)

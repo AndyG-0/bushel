@@ -36,8 +36,8 @@ def get_folder_size_fast(path):
         pass
     return 0
 
-def get_category_sizes():
-    """Calculate disk usage by cleanable categories."""
+def get_category_sizes(with_sizes=True):
+    """Calculate disk usage by cleanable categories (``with_sizes=False`` skips the du scan)."""
     categories = [
         {
             "id": "lume",
@@ -117,6 +117,9 @@ def get_category_sizes():
             "selected": True,
         },
     ]
+
+    if not with_sizes:
+        return categories
 
     for cat in categories:
         total_size = sum(get_folder_size_fast(p) for p in cat["paths"])

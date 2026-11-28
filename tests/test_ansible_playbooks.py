@@ -106,17 +106,14 @@ class TestAnsiblePlaybooks(unittest.TestCase):
         self.assertIn("localhost", content)
 
     def test_plist_template_tags(self):
-        template_paths = [
-            os.path.join(self.roles_dir, "schedule_daemon", "templates", "io.bushel.maintenance.plist.j2"),
-            os.path.join(REPO_ROOT, "templates", "io.bushel.maintenance.plist.j2"),
-        ]
-        for tp in template_paths:
-            if os.path.exists(tp):
-                with open(tp, "r", encoding="utf-8") as f:
-                    content = f.read()
-                self.assertIn("{{ schedule_daily_hour }}", content)
-                self.assertIn("{{ schedule_daily_minute }}", content)
-                self.assertIn('<plist version="1.0">', content)
+        tp = os.path.join(self.roles_dir, "schedule_daemon", "templates", "io.bushel.maintenance.plist.j2")
+        self.assertTrue(os.path.exists(tp), tp)
+        with open(tp, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("io.bushel.maintenance", content)
+        self.assertIn("{{ schedule_daily_hour }}", content)
+        self.assertIn("{{ schedule_daily_minute }}", content)
+        self.assertIn('<plist version="1.0">', content)
 
 
 if __name__ == "__main__":

@@ -59,6 +59,25 @@ class TestSecurityPrecommit(unittest.TestCase):
         allowed_path = "/" + "Users/user/Downloads/test.dmg"
         self.assertEqual(scan_text_content(allowed_path, "test.py"), [])
 
+    def test_personal_network_details_detected(self):
+        def rules(text):
+            return {f["rule"] for f in scan_text_content(text, "doc.md", denylist=[])}
+
+        self.assertTrue(rules("contact " + "jane.doe" + "@" + "gmail.com"))
+        self.assertTrue(rules("server at " + "192.168." + "1.20"))
+        self.assertTrue(rules("ssh " + "janes-mbp" + ".local"))
+        self.assertTrue(rules("smb://" + "synology-ds" + "/share"))
+        # Placeholders stay allowed
+        for ok in ("user@example.com", "smb://nas.example/backup/Bushel", "smb://<host>/<share>",
+                   "smb://host/share/Bushel", "cp .env.local .env", "noreply@anthropic.com"):
+            self.assertEqual(rules(ok), set(), ok)
+
+    def test_denylist_terms_detected(self):
+        term = "zq" + "personalterm"
+        findings = scan_text_content(f"hello {term.upper()} world", "doc.md", denylist=[term])
+        self.assertTrue(findings)
+        self.assertEqual(scan_text_content("hello world", "doc.md", denylist=[term]), [])
+
     def test_repository_clean_scan(self):
         rc = check_sensitive_main(["--all"])
         self.assertEqual(rc, 0)

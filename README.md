@@ -1,4 +1,4 @@
-# 🍎 macOS Blueprint Setup, Maintenance, Channel-Aware CLI & GUI Suite
+# 🍎 Bushel — macOS Blueprint Setup, Maintenance, Channel-Aware CLI & GUI Suite
 
 [![CI](https://github.com/AndyG-0/bushel/actions/workflows/ci.yml/badge.svg)](https://github.com/AndyG-0/bushel/actions/workflows/ci.yml)
 
@@ -6,76 +6,106 @@ A full-lifecycle **macOS provisioning, maintenance, and disk reclamation suite**
 
 Use this suite to set up a **brand-new MacBook** from scratch with all major programming languages, shell customization (`oh-my-zsh`, `powerlevel10k`/`11k`, Nerd Fonts), VS Code + extensions, Podman, and optional desktop apps—and keep your Mac clean, updated, and synchronized across release channels (`stable`, `test`, `edge`).
 
-> 👩‍💻 **For Developers & Contributors:** See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture details, adding new roles/packages, maintaining CLI/GUI parity, and running the test suite.
+> 👩‍💻 **For Developers & Contributors:** See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture details, isolated local development vs. global channel installs, adding new roles/packages, maintaining CLI/GUI parity, and running the test suite.
 
 ---
 
 ## 🚀 Getting Started (End Users)
 
-### Option A: Brand-New MacBook Setup (Zero-to-Hero)
-On a fresh MacBook, open **Terminal** and run:
+### Option A: One-Line Bootstrap from GitHub Pages (Non-Destructive by Default)
+On any MacBook, open **Terminal** and run:
 ```bash
-git clone https://github.com/AndyG-0/bushel.git ~/workspaces/mac-os-setup
-cd ~/workspaces/mac-os-setup
+# Install prerequisites (Xcode CLT, Brew, Git, Python, Ansible) and install global `bushel` (stable channel):
+curl -fsSL https://andyg-0.github.io/bushel/bootstrap.sh | bash
 
-# Bootstrap Xcode CLT, Homebrew, Python, Ansible, install `bushel` to ~/.local/bin, AND run full Setup:
-./scripts/bootstrap.sh --setup
+# Or bootstrap a specific channel (stable, test, edge) and optionally run full setup immediately:
+curl -fsSL https://andyg-0.github.io/bushel/bootstrap.sh | bash -s -- --channel stable --setup
 ```
-*(If you only want to install the prerequisites and link `bushel` into `~/.local/bin/bushel` without running the full setup playbook yet, run `./scripts/bootstrap.sh`.)*
 
-### Option B: Launch the Graphical User Interface (GUI)
-Once bootstrapped, `bushel` is installed in `~/.local/bin/bushel` (on your `PATH`), so you can run it from anywhere:
+### Option B: Clone for Local Development & Isolated Testing
 ```bash
-bushel gui
-# or from the repo root:
+git clone https://github.com/AndyG-0/bushel.git ~/workspaces/bushel
+cd ~/workspaces/bushel
+
+# Test locally in complete isolation (uses ~/workspaces/bushel/.bushel/ without touching ~/.local/bin/bushel):
+./bushel status
 ./bushel gui
-# or:
+
+# Or sync your local workspace into the global channel installation (~/.local/share/bushel/channels/<channel>):
+./scripts/bootstrap.sh
+```
+
+### Option C: Launch the Graphical User Interface (GUI)
+Once bootstrapped, `bushel` is installed as a standalone launcher in `~/.local/bin/bushel` (dispatched to `~/.local/share/bushel/channels/<channel>`), while `./bushel` in a repo checkout runs in isolated local mode:
+```bash
+bushel gui          # Global day-to-day installation
+./bushel gui        # Local isolated repository test mode
 make gui
 ```
-Opens the local desktop/web dashboard (`http://127.0.0.1:8765`) with 6 tabs:
-1. **📊 Overview & Status**: Shows whether the **last playbook run was a success or failure**, active release channel (`stable` / `test` / `edge`), installed blueprint counts, Homebrew auto-update status, SSD usage gauge, and 1-click playbook triggers.
-2. **🛠️ Core Blueprint**: Live installation detection for Shell/Fonts, Programming Languages, Podman, VS Code & Extensions, and Core CLI tools, with targeted install buttons.
-3. **🧩 Optional Installs**: Searchable catalog of optional apps (`iTerm2`, `kitty`, `Chrome`, `Claude`, `ChatGPT`, `LM Studio`, `Android Studio`, `Bruno`, `DB Browser for SQLite`, `Wireshark`, `CopyQ`, `Pearcleaner`, `IINA`, `GIMP`, `Mullvad VPN`, `Discord`, etc.) with live `[Installed]` badges and enable/disable toggles.
-4. **🧹 Storage & Cleanup**: Category disk usage sizes, dry-run preview, 1-click safe cleanup, and interactive HTML storage report viewer.
-5. **📡 Channels & Automation**: Switch release channels (`stable`, `test`, `edge`), control **Homebrew auto-update**, and configure the daily LaunchAgent scheduler (including **automatic GitHub pull & playbook rerun**).
-6. **📜 Logs & Run History**: Historical playbook run ledger and full console log viewer.
+Opens the local desktop/web dashboard (`http://127.0.0.1:8765`) with 7 tabs. Every playbook started from the GUI opens a **live run drawer** that streams the Ansible output as it runs (and re-attaches if you reload the page mid-run):
+1. **📊 Overview & Status**: Shows whether the **last playbook run was a success or failure**, active release channel (`stable` / `test` / `edge`), installed blueprint counts, Homebrew auto-update and scheduler status, SSD usage gauge, and 1-click playbook triggers.
+2. **🔄 Upgrades**: Pick individual upgrade targets (Homebrew, Mac App Store, Microsoft AutoUpdate, pipx, uv, Node globals, gh extensions, macOS system updates), dry-run or upgrade them, and scan for outdated software per manager.
+3. **🛠️ Core Blueprint**: Live installation detection for Shell/Fonts, Programming Languages, Podman, VS Code & Extensions, and Core CLI tools; select individual items to provision or dry-run, use presets, or run the full `setup.yml`.
+4. **🧩 Optional Installs**: Searchable catalog of optional apps (`iTerm2`, `kitty`, `Chrome`, `Claude`, `ChatGPT`, `LM Studio`, `Android Studio`, `Bruno`, `DB Browser for SQLite`, `Wireshark`, `CopyQ`, `Pearcleaner`, `IINA`, `GIMP`, `Mullvad VPN`, `Discord`, etc.) with live `[Installed]` badges, enable/disable toggles, bulk enable/disable of the filtered list, and dry-run install.
+5. **🧹 Storage & Cleanup**: Category disk usage sizes (with rescan), dry-run preview, 1-click safe cleanup, and HTML storage report generation.
+6. **📡 Channels & Automation**: Switch release channels (`stable`, `test`, `edge`) with dry-run or real sync, control **Homebrew auto-update**, configure the daily LaunchAgent scheduler (including **automatic GitHub pull & playbook rerun**), and view the scheduled daemon log.
+7. **📜 Logs & Run History**: Run any playbook with custom tags / pull-first / dry-run, browse the historical run ledger, watch in-progress runs live, and view full console logs.
 
-### Option C: Launch the Interactive Terminal UI (TUI)
+### Option D: Launch the Interactive Terminal UI (TUI)
 ```bash
-bushel
-# or
-make tui
+bushel              # or: bushel tui
+# or locally in repo:
+./bushel            # or: ./bushel tui
 ```
+Opens the interactive Curses TUI with CLI & GUI feature parity across 7 screens:
+0. **`[0]` 📊 Overview & Status** (`bushel status`): The same KPI cards as the GUI overview (last run, channel/tag, core & optional counts, Homebrew auto-update, scheduler, disk usage bar), with hotkeys to refresh, sync the channel or run a custom playbook.
+1. **`[1]` 🔄 Upgrades & Software Maintenance** (`bushel update`): Toggle upgrade targets, run upgrades, dry-run preview, or scan outdated software.
+2. **`[2]` 🧹 Storage & Safe Disk Reclamation** (`bushel cleanup`): Toggle cache/container/Xcode categories, rescan sizes (`Z`), clean selected, dry-run preview, or generate & open the HTML report.
+3. **`[3]` 🛠️ Core Blueprint Setup & Provisioning** (`bushel setup`): Inspect live installation status of all core blueprint components & VS Code extensions, provision selected items, dry-run, or run role presets (`--core`, `--shell`, `--languages`, `--vscode`, `--podman`, `--optional`).
+4. **`[4]` 🧩 Optional Software Catalog** (`bushel optional`): Search/filter optional apps, enable/disable packages in `group_vars/all.yml`, and install (or dry-run install) enabled apps.
+5. **`[5]` 📡 Release Channels, Brew Auto-Update & Scheduler** (`bushel channel`, `bushel brew-autoupdate`, `bushel schedule`): Switch between `stable`/`test`/`edge`, sync GitHub tags (with optional setup rerun or dry-run), configure Homebrew auto-update (`--greedy`, interval, cache prune, native tap), and manage the daily LaunchAgent scheduler (including GitHub auto-pull and auto-rerun toggles).
+6. **`[6]` 📜 Playbook Execution Logs, Run History & Manual Run** (`bushel logs`, `bushel run`): Browse historical playbook runs, inspect execution logs, or trigger `site.yml` / custom playbooks (`--pull`, `--dry-run`, `--tags`).
 
 ---
 
-## 📂 `~/.local` Standard Directory Hierarchy
+## 📂 `~/.local` Standard Directory Hierarchy & Isolation
 
-All user-level binaries, state, logs, and reports managed by this suite follow the standard `~/.local` hierarchy:
-- **`~/.local/bin`**: Executables on your `PATH` (including `bushel`, `code` CLI link, `pipx`/`uv` tools, etc.)
-- **`~/.local/share/mac-os-setup/reports`**: Generated interactive HTML storage reports (`latest.html`)
-- **`~/.local/state/mac-os-setup`**: Playbook run status (`status.json`), run history (`history.json`), and execution logs (`logs/`)
+All user-level binaries, channel installations, state, logs, and reports follow the standard `~/.local` hierarchy, keeping your global day-to-day `bushel` installation completely isolated from any local git repository checkout:
+- **`~/.local/bin/bushel`**: Standalone global CLI launcher (never symlinked to a dev working tree)
+- **`~/.local/share/bushel/channels/<channel>`**: Isolated channel installations (`stable`, `test`, `edge`) and `~/.local/share/bushel/active_channel`
+- **`~/.local/share/bushel/reports`**: Generated interactive HTML storage reports (`latest.html`) for global runs
+- **`~/.local/state/bushel`**: Playbook run status (`status.json`), run history (`history.json`), and execution logs (`logs/`) for global runs
+- **`<repo>/.bushel/{state,reports}`**: Isolated state, logs, and reports when testing `./bushel` inside a local development checkout
 - **`~/.local/lib`**, **`~/.local/etc`**, **`~/.local/share/man`**: Standard user-local library, config, and manpage directories
 
 ---
 
 ## 💻 Utility CLI Reference (`bushel`)
 
-Every feature in the GUI is available via the `bushel` CLI (add `--json` to any command for machine-readable JSON output):
+The TUI (`bushel`), the GUI (`bushel gui`) and the plain CLI share one action layer (`cli/actions.py`, `cli/schedule_manager.py`), so every operation behaves the same everywhere. The CLI is safe to use in scripts:
+
+| | |
+|---|---|
+| **Output modes** | `--json` (machine-readable), `--plain` (tab-separated, no emoji, one record per line), or the human default. Plain is picked automatically when stdout is not a terminal. `BUSHEL_OUTPUT=json\|plain\|human` sets the default. `-q` suppresses informational messages. Flags work before or after the subcommand (`bushel --json status` == `bushel status --json`). |
+| **Streams** | Data goes to stdout; progress messages, warnings and errors go to stderr. |
+| **Exit codes** | `0` success, `1` playbook/command failure, `2` usage or validation error (unknown command, bad target, channel, time or package id), `3` environment error (e.g. `ansible-playbook` missing). `130` on Ctrl-C. |
+| **TUI** | `bushel` with no arguments starts the TUI only when attached to a terminal; otherwise it prints usage to stderr and exits `2`. |
 
 ```bash
 # 1. Check Overall Status (Last Run Success/Fail, Channel, Brew Auto-Update, Schedule, Disk)
 bushel status
-bushel status --json
+bushel status --json | jq .last_run.success
+bushel status --plain                # key<TAB>value lines
 
-# 2. Manually Run the Playbook (Regular Execution)
+# 2. Manually Run a Playbook
 bushel run                           # Run the full master playbook (site.yml: setup + cleanup + updates)
 bushel run --pull                    # Sync active channel tag from GitHub first, then run site.yml
 bushel run --dry-run                 # Preview full playbook run without making changes
 bushel run --playbook cleanup        # Run a specific playbook (site, setup, cleanup, update, schedule)
 bushel run --tags brew,vscode        # Run specific Ansible tags across the playbook
 
-# 3. Initial Brand-New MacBook Blueprint Provisioning (setup.yml)
+# 3. Brand-New MacBook Blueprint Provisioning (setup.yml)
+bushel blueprint                     # List core blueprint items & VS Code extension status
 bushel setup                         # Run initial blueprint provisioning (core + enabled optional)
 bushel setup --core                  # Run all core blueprint roles
 bushel setup --shell                 # Oh My Zsh, Powerlevel10k/11k & Nerd Fonts only
@@ -83,46 +113,135 @@ bushel setup --languages             # All major programming languages only
 bushel setup --vscode                # VS Code & blueprint extensions only
 bushel setup --podman                # Podman container engine & alias only
 bushel setup --optional              # Install enabled optional catalog apps only
+bushel setup --item shell --item vscode  # Provision individual core blueprint items
 bushel setup --dry-run               # Preview setup without making changes
 
-# 3. Manage Optional Software Installs
+# 4. Manage Optional Software Installs
 bushel optional list                 # List all core & optional packages and install status
 bushel optional enable iterm2 kitty  # Enable optional packages for installation
 bushel optional disable kitty        # Disable optional packages
-bushel optional install              # Install all currently enabled optional packages
+bushel optional enable --all --filter terminal   # Bulk-enable every package matching a filter
+bushel optional disable --all        # Disable every optional package
+bushel optional install [--dry-run]  # Install all currently enabled optional packages
 
-# 4. Control Homebrew Auto-Update
+# 5. Control Homebrew Auto-Update
 # (Note: Brew packages are installed once with state: present; Brew manages upgrades)
 bushel brew-autoupdate status
 bushel brew-autoupdate enable --greedy --interval 86400
 bushel brew-autoupdate disable
 
-# 5. Manage Release Channels (stable, test, edge) & Sync from GitHub Pages
+# 6. Manage Release Channels (stable, test, edge) & Sync from GitHub Pages
 bushel channel status                # View current channel, target Git tag & Git state
+bushel channel list                  # List available channels
 bushel channel set edge              # Switch active channel to edge | test | stable
-bushel channel sync                  # Fetch & checkout the active channel's target Git tag
+bushel channel sync [--dry-run]      # Fetch & checkout the active channel's target Git tag
 bushel channel sync --rerun          # Sync channel tag AND automatically rerun setup playbook
 
-# 6. Configure Scheduled Automation & GitHub Auto-Pull / Rerun
+# 7. Configure Scheduled Automation & GitHub Auto-Pull / Rerun
 bushel schedule                      # View current daily schedule settings
 bushel schedule --time 09:00 --auto-pull on --rerun on --cleanup on --updates on --reload
+bushel schedule --show-log --lines 50   # Tail the scheduled daemon log
 bushel schedule --unload             # Disable daily LaunchAgent
 
-# 7. Safe Disk Cleanup & Interactive HTML Storage Report
+# 8. Safe Disk Cleanup & Interactive HTML Storage Report
+bushel storage                       # List cleanup categories (tags) with current sizes
 bushel cleanup --dry-run             # Preview disk cleanup without deleting anything
+bushel cleanup -c xcode -c tmp       # Clean only selected categories
 bushel cleanup --report              # Execute cleanup and open HTML storage report
-bushel --report                      # Generate and open HTML disk report only
+bushel report [--open]               # Generate (and optionally open) the HTML disk report
 
-# 8. Software Updates Across All Managers
+# 9. Software Updates Across All Managers
+bushel update --list-targets         # brew mas msupdate pipx uv node gh system (+ aliases)
+bushel update                        # Default targets (everything except macOS system updates)
+bushel update brew mas --dry-run     # Upgrade several targets at once
 bushel update all                    # Update Brew, MAS, Microsoft apps & Dev CLI tools
-bushel update brew                   # Update Homebrew formulas & greedy casks
-bushel --check-outdated              # Scan for outdated packages across all managers
+bushel outdated --json               # Scan for outdated packages across all managers
 
-# 9. View Playbook Execution Logs & Run History
+# 10. Playbook Execution Logs, Run History & Live Tailing
 bushel logs --history                # Table of past playbook runs (status, duration, channel)
 bushel logs --last --tail 100        # View console output from the most recent run
 bushel logs --run-id <RUN_ID>        # View console output for a specific run ID
+bushel logs --follow                 # Stream the latest run's log until it finishes
+bushel runs active --json            # Runs currently in progress (e.g. started from the GUI)
+
+# 11. Targeted Backup & Restore (see "Backup & Restore" below)
+bushel backup                        # Status: destinations, schedule, last run, what's due
+bushel backup setup                  # Guided first-time setup (also TUI [7] → [U] and the GUI wizard)
+bushel backup dest add nas --type smb --url smb://<host>/<share>/Bushel
+bushel backup secrets set-passphrase # Encrypts SSH/GPG keys, cloud creds & .env files (stored in Keychain)
+bushel backup schedule install       # Daily by default, with catch-up for missed runs
+bushel backup run [--dry-run]        # Back up now to every enabled destination
+bushel backup audit                  # Pre-migration readiness (unpushed/dirty repos, manual apps, sizes)
+bushel restore --from nas --dry-run  # Restore plan on a new Mac (drop --dry-run to apply)
 ```
+
+---
+
+## 💾 Backup & Restore (Targeted, Reinstall-First)
+
+Bushel backs up **what can't be reinstalled** and records **what can**, so a new Mac is rebuilt from this repo plus a small backup instead of a full disk image.
+
+| Category | What's saved | How it comes back |
+|---|---|---|
+| `inventory` | Brewfile (brews, casks, Mac App Store, VS Code), pipx/uv/npm globals, LaunchAgents, crontab, a **manual apps** report | Reinstalled (`brew bundle`, `code --install-extension`, …) |
+| `dotfiles` | Shell, git, vim and similar configs | Copied back |
+| `app_configs` | App settings only (VS Code user settings, terminal, CLI tools, preference domains), never caches | Copied back / `defaults import` |
+| `secrets` | SSH & GPG keys, cloud credentials, `.env` files, in an **AES-256 encrypted disk image** | Unlocked with your passphrase; permissions restored |
+| `user_data` | Pictures, Music, Movies (Desktop/Documents skipped when iCloud syncs them) | Copied back |
+| `workspaces` | Your code, **without** dependency/build folders | Copied back; reinstall dependencies as usual |
+| `shell_history` | Shell history files | Copied back |
+
+**Quick start:** run the setup wizard. It walks through destination (with a live test), what to back up, the secrets passphrase, the schedule and a first backup, and shows a checklist of what is still missing.
+- CLI: `bushel backup setup` (interactive), or scripted:
+  `bushel backup setup -y --dest-type smb --url smb://<host>/<share>/Bushel --test --passphrase-stdin --run full`
+- TUI: screen **[7]** → **[U] Setup Wizard** (same prompts as the CLI).
+- GUI: **💾 Backup & Restore → 🧭 Set Up Backups** (opens automatically until setup is complete).
+- `bushel backup setup --status` prints the checklist (exit code 1 while incomplete). If the destination already holds a backup for some machine, the wizard says so and points you at restore instead.
+- Scheduled runs use the installed `~/.local/bin/bushel` when its active channel includes backup support, otherwise the checkout that installed the schedule.
+
+**Configuration** lives outside the repo in `~/.config/bushel/` (override with `BUSHEL_CONFIG_DIR`):
+- `backup.toml`: destinations, schedule, categories, workspace roots, extra paths (`bushel backup config edit`).
+- `backup-excludes`: gitignore-style list of well-known dependency folders (`node_modules/`, `.venv/`, `target/`, `DerivedData/`, …), pre-filled and editable (`bushel backup excludes add|remove|reset`).
+
+**Smart workspace backup** (each switch can be toggled with `bushel backup workspaces`):
+- Dependency folders from `backup-excludes` are skipped.
+- Each repository's `.gitignore` is honored (`--gitignore on|off`).
+- A per-folder ignore file (default `.bushelignore`, gitignore syntax) works in **any** backed-up folder.
+- `.env` files are routed into the encrypted secrets bundle, never copied in plain text.
+
+**Destinations:** use as many as you like. Each one has a profile: `full`, or `essentials` (configs, secrets and inventory only).
+```bash
+bushel backup dest add nas    --type smb      --url smb://<host>/<share>/Bushel   # Keychain credentials are used to mount
+bushel backup dest add usb    --type folder   --path /Volumes/<Drive>/Bushel
+bushel backup dest add cloud  --type icloud                                       # essentials by default (small quota)
+bushel backup dest add work   --type onedrive
+bushel backup dest test nas
+```
+Each destination holds `<machine>/current/` (a mirror), `<machine>/changed/<date>/` (replaced or deleted files, kept for `keep_changed_days`), `<machine>/secrets/` (encrypted bundles) and `manifest.json`.
+
+**Schedule:** `bushel backup schedule set --frequency daily|weekly|hourly --time 02:00 [--weekday sun] [--catch-up on|off] [--ac-power on|off]`, then `bushel backup schedule install`.
+- The LaunchAgent `io.bushel.backup` fires at the scheduled time, at login, and hourly.
+- A backup only runs when one is actually due.
+- With **catch-up** (on by default), a run missed because the Mac was off or asleep, or the NAS was unreachable, happens as soon as possible afterwards.
+
+The same features are in the GUI (**💾 Backup & Restore** tab, plus an Overview card) and the TUI (screen **[7]**).
+
+### 🔁 Migrating to a New Mac
+On the **old** Mac:
+1. `bushel backup audit`: commit and push dirty/unpushed repos (or accept them), and note the manual apps.
+2. Make sure you have the secrets passphrase in your password manager.
+3. `bushel backup run`, then `bushel backup verify`. Both must report OK / in sync.
+4. Sign out of iCloud (this also turns off Find My), the App Store and licensed apps.
+5. **System Settings → General → Transfer or Reset → Erase All Content and Settings.**
+
+On the **new** Mac:
+1. Run the one-line bootstrap (above), then `bushel setup`.
+2. `bushel backup dest add nas --type smb --url smb://<host>/<share>/Bushel` (or point `--from` at any folder). The setup wizard does the same and tells you when it finds existing backups there.
+3. `bushel restore --from nas --dry-run` to review the plan, then `bushel restore --from nas`.
+   - Software is reinstalled from the inventory.
+   - Existing files that differ are kept as `*.bushel-pre-restore`.
+   - Secrets are unlocked with your passphrase.
+4. Work through the printed post-restore checklist (sign-ins, `ssh-add`, LaunchAgents to load), then run `bushel backup setup` (or TUI [7] → [U], or the GUI wizard) to start backing up the new Mac.
 
 ---
 

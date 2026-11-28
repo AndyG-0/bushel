@@ -2,7 +2,7 @@
 # bushel: Unified CLI, TUI & GUI Entrypoint for macOS Blueprint Setup & Maintenance
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/opt/podman/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
-# Resolve symlink so `bushel` works when invoked from ~/.local/bin/bushel
+# Resolve script directory so `bushel` always runs relative to its own checkout/channel folder
 SOURCE="${BASH_SOURCE[0]}"
 while [ -h "$SOURCE" ]; do
     DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
@@ -12,90 +12,163 @@ done
 SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 cd "$SCRIPT_DIR" || exit 1
 
-# Ensure bootstrap if ansible is missing
-if ! command -v ansible-playbook &>/dev/null; then
-    echo "⚙️ Ansible not found. Running initial bootstrap..."
-    ./scripts/bootstrap.sh
+# Determine execution environment: "global" (installed in ~/.local/share/bushel/channels/<channel>)
+# vs "local" (isolated repository testing/development)
+GLOBAL_CHANNELS_ROOT="$HOME/.local/share/bushel/channels"
+if [ -z "${BUSHEL_ENV:-}" ]; then
+    case "$SCRIPT_DIR" in
+        "$GLOBAL_CHANNELS_ROOT"/*)
+            export BUSHEL_ENV="global"
+            ;;
+        *)
+            export BUSHEL_ENV="local"
+            ;;
+    esac
 fi
 
-case "$1" in
-    run|apply|status|setup|cleanup|update|optional|brew-autoupdate|channel|schedule|logs|gui|tui)
-        python3 -m cli.main "$@"
+if [ "$BUSHEL_ENV" = "global" ]; then
+    export BUSHEL_STATE_DIR="${BUSHEL_STATE_DIR:-$HOME/.local/state/bushel}"
+    export BUSHEL_REPORTS_DIR="${BUSHEL_REPORTS_DIR:-$HOME/.local/share/bushel/reports}"
+else
+    export BUSHEL_STATE_DIR="${BUSHEL_STATE_DIR:-$SCRIPT_DIR/.bushel/state}"
+    export BUSHEL_REPORTS_DIR="${BUSHEL_REPORTS_DIR:-$SCRIPT_DIR/.bushel/reports}"
+fi
+
+usage() {
+    echo "🍎 Bushel — macOS Ansible Management Suite (CLI, TUI & GUI)"
+    echo "Environment: $BUSHEL_ENV ($SCRIPT_DIR)"
+    echo "Usage:"
+    echo "  bushel                               Launch interactive Terminal User Interface (TUI; needs a terminal)"
+    echo "  bushel tui | gui [--port 8765]       Launch the TUI or the local Web / Desktop GUI Dashboard"
+    echo "  bushel status                        Show system, last run, channel, brew, schedule & disk status"
+    echo "  bushel run [--playbook PB] [--tags T] [--pull] [--dry-run]   Run a playbook (default site.yml)"
+    echo "  bushel setup [--core|--shell|--languages|--vscode|--podman|--optional] [--item ID ...]"
+    echo "                                       Brand-new MacBook blueprint provisioning"
+    echo "  bushel blueprint                     List core blueprint items & VS Code extension status"
+    echo "  bushel optional [list|enable|disable|install] [IDS|--all [--filter Q]]  Optional software catalog"
+    echo "  bushel update [TARGET ...]           Upgrade software (brew mas msupdate pipx uv node gh system | all)"
+    echo "  bushel update --list-targets         List upgrade targets and aliases"
+    echo "  bushel outdated                      Scan outdated software across all package managers"
+    echo "  bushel storage                       List cleanup categories with sizes"
+    echo "  bushel cleanup [-c TAG ...] [--dry-run]  Clean selected categories (default: all safe categories)"
+    echo "  bushel report [--open]               Generate the HTML disk report"
+    echo "  bushel brew-autoupdate [status|enable|disable] Control Homebrew auto-update"
+    echo "  bushel channel [status|list|set|sync]  Manage release channels (edge, test, stable)"
+    echo "  bushel schedule [--time HH:MM ...] [--reload|--unload|--show-log]  Daily LaunchAgent & auto-pull"
+    echo "  bushel backup [setup|status|run|audit|verify|list|dest|schedule|secrets|category|workspaces|excludes|config]"
+    echo "                                       Targeted backup (configs, encrypted secrets, inventory, workspaces)"
+    echo "  bushel restore --from DEST [--category ID ...] [--dry-run]  Restore a backup onto this Mac"
+    echo "  bushel logs [--history|--last|--run-id ID] [--follow]  Inspect or tail playbook logs"
+    echo "  bushel runs [list|active]            List recent or in-progress playbook runs"
+    echo ""
+    echo "Output: --json | --plain | -q (plain is automatic when piped; BUSHEL_OUTPUT=json|plain|human)"
+    echo "Exit codes: 0 ok, 1 playbook/command failure, 2 usage error, 3 environment error"
+    echo ""
+    echo "Legacy flags:"
+    echo "  bushel --cleanup                     Execute disk cleanup immediately"
+    echo "  bushel --dry-run                     Preview disk cleanup without deleting"
+    echo "  bushel --update [TARGET]             Run software updates (all, brew, mas, apps, devtools, system)"
+    echo "  bushel --check-outdated              Scan and list outdated software across all managers"
+    echo "  bushel --all                         Run both disk cleanup and software updates"
+    echo "  bushel --report                      Generate and open HTML disk report"
+    echo "  bushel --schedule [TIME]             Configure daily LaunchAgent (e.g. bushel --schedule 14:30)"
+}
+
+KNOWN_COMMANDS=" run apply status setup blueprint storage cleanup report update outdated optional brew-autoupdate channel schedule logs runs gui tui backup restore --json --plain -q --quiet --run --apply --gui --status --setup --optional --channel --brew-autoupdate --logs --cleanup --dry-run --preview --update --check-outdated --all --report --schedule "
+
+# Validate the invocation before any bootstrap work so scripts get fast, predictable failures.
+case "${1:-}" in
+    --help|-h|help)
+        usage
+        exit 0
+        ;;
+    "")
+        if ! { [ -t 0 ] && [ -t 1 ]; }; then
+            echo "bushel: no command given and not attached to a terminal (the TUI needs a TTY)." >&2
+            usage >&2
+            exit 2
+        fi
+        ;;
+    *)
+        if [[ "$KNOWN_COMMANDS" != *" $1 "* ]]; then
+            echo "bushel: unknown command or option: $1" >&2
+            usage >&2
+            exit 2
+        fi
+        ;;
+esac
+
+# Ensure bootstrap if ansible is missing (messages go to stderr so --json output stays parseable)
+if ! command -v ansible-playbook &>/dev/null; then
+    echo "⚙️ Ansible not found. Running initial bootstrap..." >&2
+    ./scripts/bootstrap.sh >&2
+fi
+
+case "${1:-}" in
+    run|apply|status|setup|blueprint|storage|cleanup|report|update|outdated|optional|brew-autoupdate|channel|schedule|logs|runs|gui|tui|backup|restore)
+        exec python3 -m cli.main "$@"
+        ;;
+    --json|--plain|-q|--quiet)
+        # Global output flag placed before the subcommand, e.g. `bushel --json status`
+        exec python3 -m cli.main "$@"
         ;;
     --run|--apply)
-        python3 -m cli.main run "${@:2}"
+        exec python3 -m cli.main run "${@:2}"
         ;;
     --gui)
-        python3 -m cli.main gui "${@:2}"
+        exec python3 -m cli.main gui "${@:2}"
         ;;
     --status)
-        python3 -m cli.main status "${@:2}"
+        exec python3 -m cli.main status "${@:2}"
         ;;
     --setup)
-        python3 -m cli.main setup "${@:2}"
+        exec python3 -m cli.main setup "${@:2}"
         ;;
     --optional)
-        python3 -m cli.main optional "${@:2}"
+        exec python3 -m cli.main optional "${@:2}"
         ;;
     --channel)
-        python3 -m cli.main channel "${@:2}"
+        exec python3 -m cli.main channel "${@:2}"
         ;;
     --brew-autoupdate)
-        python3 -m cli.main brew-autoupdate "${@:2}"
+        exec python3 -m cli.main brew-autoupdate "${@:2}"
         ;;
     --logs)
-        python3 -m cli.main logs "${@:2}"
+        exec python3 -m cli.main logs "${@:2}"
         ;;
     --cleanup)
-        python3 -m cli.main cleanup "${@:2}"
+        exec python3 -m cli.main cleanup "${@:2}"
         ;;
     --dry-run|--preview)
-        python3 -m cli.main cleanup --dry-run "${@:2}"
+        exec python3 -m cli.main cleanup --dry-run "${@:2}"
         ;;
     --update)
         TARGET="${2:-all}"
-        python3 -m cli.main update "$TARGET" "${@:3}"
+        exec python3 -m cli.main update "$TARGET" "${@:3}"
         ;;
     --check-outdated)
-        python3 -c "from cli.tui import check_outdated_software; check_outdated_software()"
+        exec python3 -m cli.main outdated "${@:2}"
         ;;
     --all)
-        ./scripts/run_cleanup.sh --all
+        exec ./scripts/run_cleanup.sh --all
         ;;
     --report)
-        python3 scripts/generate_html_report.py
-        open "$HOME/.local/share/mac-os-setup/reports/latest.html"
+        exec python3 -m cli.main report --open "${@:2}"
         ;;
     --schedule)
-        if [ -n "$2" ]; then
-            python3 -m cli.main schedule --time "$2" --reload
+        if [ -n "${2:-}" ]; then
+            exec python3 -m cli.main schedule --time "$2" --reload
         else
-            python3 -m cli.main schedule --reload
+            exec python3 -m cli.main schedule --reload
         fi
         ;;
-    --help|-h)
-        echo "🍎 Bushel — macOS Ansible Management Suite (CLI, TUI & GUI)"
-        echo "Usage:"
-        echo "  bushel                               Launch interactive Terminal User Interface (TUI)"
-        echo "  bushel run [--pull] [--dry-run]      Manually run the full playbook (site.yml)"
-        echo "  bushel gui [--port 8765]             Launch local Web / Desktop GUI Dashboard"
-        echo "  bushel status [--json]               Show system, last run, channel, brew & disk status"
-        echo "  bushel setup [--core|--optional]     Initial brand-new MacBook blueprint provisioning"
-        echo "  bushel optional [list|enable|disable|install] Manage optional software catalog"
-        echo "  bushel brew-autoupdate [status|enable|disable] Control Homebrew auto-update"
-        echo "  bushel channel [status|set|sync]     Manage release channels (edge, test, stable)"
-        echo "  bushel schedule [--time HH:MM ...]   Configure daily schedule & GitHub auto-pull/rerun"
-        echo "  bushel logs [--history|--last]       Inspect playbook execution logs & history"
-        echo "  bushel --cleanup                     Execute disk cleanup immediately"
-        echo "  bushel --dry-run                     Preview disk cleanup without deleting"
-        echo "  bushel --update [TARGET]             Run software updates (all, brew, mas, apps, devtools, system)"
-        echo "  bushel --check-outdated              Scan and list outdated software across all managers"
-        echo "  bushel --all                         Run both disk cleanup and software updates"
-        echo "  bushel --report                      Generate and open HTML disk report"
-        echo "  bushel --schedule [TIME]             Configure daily LaunchAgent (e.g. bushel --schedule 14:30)"
+    "")
+        # Default to the interactive TUI (TTY already verified above)
+        exec python3 cli/tui.py
         ;;
     *)
-        # Default to interactive TUI
-        python3 cli/tui.py
+        echo "bushel: unknown command or option: $1" >&2
+        usage >&2
+        exit 2
         ;;
 esac

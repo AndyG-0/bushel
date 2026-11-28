@@ -2,6 +2,7 @@
 """
 State & Execution Log Manager
 Tracks playbook execution status, run history, and log files for CLI and GUI parity.
+Supports isolated local workspace testing (.bushel/) vs global channel installation (~/.local/).
 """
 
 import os
@@ -16,7 +17,47 @@ CLI_DIR = os.path.dirname(os.path.abspath(__file__))
 WORKSPACE_DIR = os.path.dirname(CLI_DIR)
 PLAYBOOKS_DIR = os.path.join(WORKSPACE_DIR, "playbooks")
 
-STATE_BASE_DIR = os.path.expanduser("~/.local/state/mac-os-setup")
+GLOBAL_SHARE_DIR = os.path.expanduser("~/.local/share/bushel")
+GLOBAL_CHANNELS_DIR = os.path.join(GLOBAL_SHARE_DIR, "channels")
+
+
+def get_bushel_env(workspace_dir=None):
+    """
+    Determine whether Bushel is running in 'global' mode (~/.local/share/bushel/channels/<ch>)
+    or 'local' mode (isolated development/testing repository checkout).
+    """
+    env_override = os.environ.get("BUSHEL_ENV", "").strip().lower()
+    if env_override in ("global", "local"):
+        return env_override
+
+    ws = os.path.realpath(workspace_dir or WORKSPACE_DIR)
+    global_ch_root = os.path.realpath(GLOBAL_CHANNELS_DIR)
+    if ws.startswith(global_ch_root + os.sep) or ws == global_ch_root:
+        return "global"
+    return "local"
+
+
+def get_default_state_dir(workspace_dir=None):
+    """Resolve the state directory based on BUSHEL_STATE_DIR or execution environment."""
+    if os.environ.get("BUSHEL_STATE_DIR"):
+        return os.path.expanduser(os.environ["BUSHEL_STATE_DIR"])
+    if get_bushel_env(workspace_dir=workspace_dir) == "global":
+        return os.path.expanduser("~/.local/state/bushel")
+    ws = workspace_dir or WORKSPACE_DIR
+    return os.path.join(ws, ".bushel", "state")
+
+
+def get_reports_dir(workspace_dir=None):
+    """Resolve the HTML reports directory based on BUSHEL_REPORTS_DIR or execution environment."""
+    if os.environ.get("BUSHEL_REPORTS_DIR"):
+        return os.path.expanduser(os.environ["BUSHEL_REPORTS_DIR"])
+    if get_bushel_env(workspace_dir=workspace_dir) == "global":
+        return os.path.expanduser("~/.local/share/bushel/reports")
+    ws = workspace_dir or WORKSPACE_DIR
+    return os.path.join(ws, ".bushel", "reports")
+
+
+STATE_BASE_DIR = get_default_state_dir()
 STATE_DIR = STATE_BASE_DIR
 LOGS_DIR = os.path.join(STATE_BASE_DIR, "logs")
 STATUS_FILE = os.path.join(STATE_DIR, "status.json")
@@ -106,9 +147,13 @@ def get_log_content(run_id=None, tail_lines=100):
 
     # Fallback to daily-cleanup.log if no state log exists yet
     if not target_log or not os.path.exists(target_log):
-        daily_log = os.path.expanduser("~/Library/Logs/mac-os-setup/daily-cleanup.log")
-        if os.path.exists(daily_log):
-            target_log = daily_log
+        for candidate in (
+            os.path.expanduser("~/Library/Logs/bushel/daily-cleanup.log"),
+            os.path.expanduser("~/Library/Logs/mac-os-setup/daily-cleanup.log"),
+        ):
+            if os.path.exists(candidate):
+                target_log = candidate
+                break
 
     if not target_log or not os.path.exists(target_log):
         return {
@@ -138,6 +183,63 @@ def get_log_content(run_id=None, tail_lines=100):
         }
 
 
+def new_run_id():
+    """Generate a unique, sortable playbook run ID."""
+    return datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+
+
+def get_run_record(run_id):
+    """Return the history record for run_id, or None."""
+    for item in get_run_history(limit=MAX_HISTORY_ENTRIES):
+        if item.get("run_id") == run_id:
+            return item
+    return None
+
+
+def get_active_runs():
+    """Return history records whose status is still 'running' (most recent first)."""
+    return [h for h in get_run_history(limit=MAX_HISTORY_ENTRIES) if h.get("status") == "running"]
+
+
+def get_log_chunk(run_id, offset=0):
+    """
+    Return log content for run_id starting at byte ``offset``, for incremental tailing.
+
+    Returns {"run_id", "status", "success", "log_file", "content", "offset", "done"}.
+    ``offset`` in the result is where the next call should resume.
+    """
+    record = get_run_record(run_id) if run_id else get_last_run_status()
+    if not record:
+        return {
+            "run_id": run_id,
+            "status": "unknown",
+            "success": None,
+            "log_file": None,
+            "content": "",
+            "offset": offset,
+            "done": True,
+        }
+    log_file = record.get("log_file")
+    content = ""
+    new_offset = offset
+    if log_file and os.path.exists(log_file):
+        with open(log_file, "rb") as f:
+            f.seek(max(0, int(offset)))
+            data = f.read()
+        content = data.decode("utf-8", errors="replace")
+        new_offset = max(0, int(offset)) + len(data)
+    status = record.get("status")
+    return {
+        "run_id": record.get("run_id"),
+        "status": status,
+        "success": record.get("success"),
+        "log_file": log_file,
+        "content": content,
+        "offset": new_offset,
+        "done": status != "running",
+    }
+
+
 def execute_playbook(
     playbook_name,
     tags=None,
@@ -145,10 +247,14 @@ def execute_playbook(
     dry_run=False,
     stream_output=True,
     channel="stable",
+    run_id=None,
 ):
     """
-    Execute an Ansible playbook, capture logs to ~/.local/state/mac-os-setup/logs/,
-    and update ~/.local/state/mac-os-setup/{status,history}.json.
+    Execute an Ansible playbook, capture logs to the active state/logs directory,
+    and update {status,history}.json.
+
+    Pass ``run_id`` (see ``new_run_id()``) when the caller needs to know the ID
+    before the run starts, e.g. to tail its log from another thread.
     """
     ensure_state_dirs()
     if not playbook_name.endswith(".yml"):
@@ -161,7 +267,7 @@ def execute_playbook(
     )
     short_name = os.path.basename(playbook_path).replace(".yml", "")
 
-    run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+    run_id = run_id or new_run_id()
     log_file = os.path.join(LOGS_DIR, f"run-{run_id}-{short_name}.log")
 
     cmd = ["ansible-playbook", playbook_path]
@@ -174,7 +280,16 @@ def execute_playbook(
         if tag_list:
             cmd.extend(["--tags", ",".join(tag_list)])
 
-    merged_vars = dict(extra_vars) if extra_vars else {}
+    bushel_env = get_bushel_env()
+    reports_dir = get_reports_dir()
+    merged_vars = {
+        "bushel_env": bushel_env,
+        "state_dir": STATE_DIR,
+        "logs_dir": LOGS_DIR,
+        "reports_dir": reports_dir,
+    }
+    if extra_vars:
+        merged_vars.update(extra_vars)
     if dry_run:
         merged_vars["dry_run"] = "true"
 
@@ -198,6 +313,7 @@ def execute_playbook(
         "tags": tag_list,
         "dry_run": bool(dry_run),
         "channel": channel,
+        "environment": bushel_env,
         "log_file": log_file,
         "summary": f"Running {os.path.basename(playbook_path)}...",
     }
@@ -207,10 +323,11 @@ def execute_playbook(
     try:
         with open(log_file, "w", encoding="utf-8") as lf:
             header = (
-                f"=== macOS Setup Playbook Run [{run_id}] ===\n"
-                f"Started : {started_at}\n"
-                f"Command : {' '.join(cmd)}\n"
-                f"Channel : {channel}\n"
+                f"=== Bushel Playbook Run [{run_id}] ===\n"
+                f"Started     : {started_at}\n"
+                f"Environment : {bushel_env} ({WORKSPACE_DIR})\n"
+                f"Command     : {' '.join(cmd)}\n"
+                f"Channel     : {channel}\n"
                 f"==========================================\n\n"
             )
             lf.write(header)
@@ -221,6 +338,9 @@ def execute_playbook(
                 "/opt/homebrew/bin:/opt/homebrew/sbin:/opt/podman/bin:"
                 "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + env.get("PATH", "")
             )
+            env["BUSHEL_ENV"] = bushel_env
+            env["BUSHEL_STATE_DIR"] = STATE_DIR
+            env["BUSHEL_REPORTS_DIR"] = reports_dir
 
             proc = subprocess.Popen(
                 cmd,
@@ -268,6 +388,7 @@ def execute_playbook(
         "tags": tag_list,
         "dry_run": bool(dry_run),
         "channel": channel,
+        "environment": bushel_env,
         "log_file": log_file,
         "summary": summary,
     }

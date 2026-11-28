@@ -7,7 +7,7 @@ Thank you for contributing to the **macOS Blueprint Setup, Maintenance & Disk Su
 ## 🏗️ Architecture Overview
 
 ```
-mac-os-setup/
+bushel/
 ├── ansible.cfg                 # Ansible configuration
 ├── group_vars/
 │   └── all.yml                 # Single source of truth for toggles, blueprint lists, schedule & channel settings
@@ -30,7 +30,7 @@ mac-os-setup/
 │   ├── update_*/               # Modular software update roles (brew, mas, software, system)
 │   ├── report_generator/       # Standalone interactive HTML storage report role
 │   └── schedule_daemon/        # LaunchAgent plist rendering & launchctl management
-├── bushel                      # Unified CLI/TUI/GUI executable (installed to ~/.local/bin/bushel)
+├── bushel                      # Unified CLI/TUI/GUI executable (runs isolated locally as ./bushel or globally via ~/.local/bin/bushel)
 ├── cli/
 │   ├── main.py                 # Unified CLI entrypoint (`python3 -m cli.main` / `bushel <cmd>`)
 │   ├── tui.py                  # Interactive Curses Terminal User Interface (TUI)
@@ -38,15 +38,25 @@ mac-os-setup/
 │   ├── channel_manager.py      # Release channels (`stable`, `test`, `edge`) & GitHub Pages manifest sync
 │   ├── brew_manager.py         # Homebrew auto-update controller
 │   ├── state_manager.py        # Playbook execution wrapper, run ledger (`status.json`, `history.json`) & logs
-│   └── disk_scanner.py         # Fast disk usage & category size scanner
+│   ├── disk_scanner.py         # Fast disk usage & category size scanner
+│   ├── actions.py              # Shared action layer used by CLI, TUI & GUI (incl. backup_summary())
+│   ├── backup_config.py        # ~/.config/bushel/backup.toml + backup-excludes: defaults, validation, shared mutations
+│   ├── ignore_rules.py         # gitignore-style matcher (dependency excludes, .gitignore, .bushelignore)
+│   ├── backup_manager.py       # Backup engine: selection, mirror + changed/ history, encrypted secrets DMG, audit, verify
+│   ├── backup_schedule.py      # io.bushel.backup LaunchAgent + pure is_due() catch-up decision
+│   ├── backup_cli.py           # `bushel backup …` / `bushel restore` subcommands & shared human printers
+│   ├── backup_setup.py         # Setup wizard shared by CLI/TUI/GUI: checklist, atomic apply_setup, prompt flow
+│   └── restore_manager.py      # Restore: reinstall inventory, place files (*.bushel-pre-restore), unlock secrets
 ├── gui/
 │   ├── server.py               # Zero-dependency ThreadingHTTPServer REST API + static asset server
+│   ├── backup_api.py           # /api/backup* & /api/restore endpoints + background job runner
 │   └── static/                 # Single-Page Application (`index.html`, `styles.css`, `app.js`)
 ├── channels/
+│   ├── bootstrap.sh            # GitHub Pages non-destructive curl bootstrap installer
 │   ├── channels.json           # GitHub Pages release channel manifest mapping stable/test/edge -> Git tags
-│   └── index.html              # GitHub Pages human-readable channel viewer
+│   └── index.html              # GitHub Pages human-readable channel viewer & install guide
 ├── scripts/
-│   ├── bootstrap.sh            # Zero-to-hero bootstrap (Xcode CLT, Brew, Git, Python, Ansible)
+│   ├── bootstrap.sh            # Zero-to-hero bootstrap (installs into ~/.local/share/bushel/channels/<channel>)
 │   ├── run_cleanup.sh          # Scheduled LaunchAgent execution wrapper (Auto-Pull -> Rerun -> Clean -> Update)
 │   └── generate_html_report.py # Standalone HTML disk report generator
 └── tests/                      # Unit & integration test suite (`unittest`)
@@ -103,6 +113,12 @@ Release channels are controlled by [`channels/channels.json`](channels/channels.
 3. GitHub Actions validates the JSON schema and publishes the updated `channels.json` to GitHub Pages. Clients on that channel will automatically pull and checkout the tag on their next scheduled sync or when running `bushel channel sync --rerun`.
 
 ---
+
+### 4. Working on Backup & Restore
+- All three front ends (CLI `backup_cli.py`, TUI screen `[7]`, GUI `backup_api.py`) mutate config **only** through the helpers in `backup_config.py` (`apply_schedule`, `apply_workspaces`, `set_categories`, `update_destination`, …), so validation is identical everywhere.
+- First-time setup lives in `backup_setup.py`: `run_interactive(io)` drives both the CLI and TUI prompts, and `apply_setup(plan)` (also used by `POST /api/backup/setup`) validates the whole plan before saving anything. Destination tests and audits go through `backup_setup.test_destination` / `run_audit` so the setup checklist stays accurate. `apply_setup` never installs the LaunchAgent when `HOME` is sandboxed.
+- Never test against your real home. Set `HOME`, `BUSHEL_CONFIG_DIR` and `BUSHEL_STATE_DIR` to temp dirs, as `tests/test_backup.py` does. `defaults import` and Keychain writes are skipped automatically when `HOME` is not your real home.
+- Personal values (NAS host, share names) belong only in `~/.config/bushel/`. Use placeholders like `smb://<host>/<share>` in code, docs and tests.
 
 ## 🧪 How to Test Locally (Automated & Interactive)
 
@@ -201,7 +217,8 @@ curl -s http://127.0.0.1:8765/api/status | python3 -m json.tool
 2. **Core Blueprint Tab**: Confirm installed badges (`✓ Installed`) match your Mac's installed languages, shell tools, Podman, and VS Code extensions.
 3. **Optional Installs Tab**: Toggle an optional app on/off and verify `bushel optional list` reflects the same change in `group_vars/all.yml`.
 4. **Channels & Automation Tab**: Switch between `stable`, `test`, and `edge`, toggle Homebrew Auto-Update or Scheduled GitHub Auto-Pull, and verify `bushel status` reflects the updated settings.
-5. **Logs & Run History Tab**: Click `View Log` on any run in the table to inspect the captured Ansible output from `~/.local/state/mac-os-setup/logs/`.
+5. **Backup & Restore Tab**: Add a `folder` destination pointing at a temp dir, run `🔍 Dry-Run` and `💾 Back Up Now` (output streams into the run drawer), then `🧪 Verify`, and confirm `bushel backup` shows the same status.
+6. **Logs & Run History Tab**: Click `View Log` on any run in the table to inspect the captured Ansible output from `~/.local/state/mac-os-setup/logs/`.
 
 #### Interactive Terminal UI (`cli/tui.py`)
 ```bash
@@ -209,3 +226,6 @@ curl -s http://127.0.0.1:8765/api/status | python3 -m json.tool
 bushel tui
 # (or simply run `bushel` with no arguments)
 ```
+**What to verify in the TUI:**
+- Main menu displays live status parity (`Mode`, `Channel`, `Last Run`, `Disk`, `Daily Automation`, `Brew Auto-Update`) and shortcuts `[1-7]`, `[M]` (Manual Playbook Run), `[S]` (Scheduler), `[R]` (HTML Report), `[G]` (Launch GUI).
+- All 7 modules (`[1]` Upgrades, `[2]` Storage, `[3]` Core Blueprint, `[4]` Optional Catalog, `[5]` Channels/Brew/Schedule, `[6]` Logs & Manual Run, `[7]` Backup & Restore) stay synchronized with CLI and GUI state; playbook runs go through `execute_playbook()`.

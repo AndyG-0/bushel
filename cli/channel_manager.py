@@ -2,12 +2,14 @@
 """
 Release Channel & GitHub Auto-Pull Manager
 Supports edge, test, and stable release channels controlled via a JSON manifest
-hosted on GitHub Pages (with local fallback), and manages scheduled auto-pull + playbook rerun.
+hosted on GitHub Pages (with local fallback), and manages isolated channel directories
+under ~/.local/share/bushel/channels/<channel> for global installs.
 """
 
 import os
 import re
 import json
+import shutil
 import subprocess
 import urllib.error
 import urllib.request
@@ -18,6 +20,54 @@ VARS_FILE = os.path.join(WORKSPACE_DIR, "group_vars", "all.yml")
 LOCAL_CHANNELS_FILE = os.path.join(WORKSPACE_DIR, "channels", "channels.json")
 
 VALID_CHANNELS = ("stable", "test", "edge")
+
+
+def _get_bushel_share_dir():
+    return os.path.expanduser(os.environ.get("BUSHEL_SHARE_DIR", "~/.local/share/bushel"))
+
+
+def get_active_channel_file():
+    return os.path.join(_get_bushel_share_dir(), "active_channel")
+
+
+def get_channel_install_dir(channel):
+    return os.path.join(_get_bushel_share_dir(), "channels", channel)
+
+
+def is_global_environment(workspace_dir=None):
+    env_override = os.environ.get("BUSHEL_ENV", "").strip().lower()
+    if env_override in ("global", "local"):
+        return env_override == "global"
+    ws = os.path.realpath(workspace_dir or WORKSPACE_DIR)
+    ch_root = os.path.realpath(os.path.join(_get_bushel_share_dir(), "channels"))
+    return ws.startswith(ch_root + os.sep) or ws == ch_root
+
+
+def ensure_channel_directory(channel, source_dir=None):
+    """
+    Ensure ~/.local/share/bushel/channels/<channel> is populated when switching channels in global mode.
+    """
+    if channel not in VALID_CHANNELS:
+        raise ValueError(f"Invalid channel '{channel}'. Must be one of: {', '.join(VALID_CHANNELS)}")
+
+    src = os.path.abspath(source_dir or WORKSPACE_DIR)
+    dest = os.path.abspath(get_channel_install_dir(channel))
+    if os.path.realpath(src) == os.path.realpath(dest):
+        return dest
+
+    if not os.path.exists(os.path.join(dest, "bushel")):
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if os.path.exists(dest):
+            shutil.rmtree(dest)
+        shutil.copytree(
+            src,
+            dest,
+            ignore=shutil.ignore_patterns(".bushel", "__pycache__", "*.pyc", ".DS_Store"),
+        )
+        dest_vars = os.path.join(dest, "group_vars", "all.yml")
+        if os.path.exists(dest_vars):
+            update_channel_settings(channel=channel, vars_file=dest_vars)
+    return dest
 
 
 def get_channel_settings(vars_file=None):
@@ -48,6 +98,18 @@ def get_channel_settings(vars_file=None):
                 settings["rerun_playbook"] = rr_m.group(1).lower() == "true"
         except Exception:
             pass
+
+    # In global mode (without an explicit vars_file override), also check active_channel pointer
+    if vars_file is None and is_global_environment():
+        active_file = get_active_channel_file()
+        if os.path.exists(active_file):
+            try:
+                with open(active_file, "r", encoding="utf-8") as f:
+                    ch_val = f.read().strip()
+                if ch_val in VALID_CHANNELS:
+                    settings["channel"] = ch_val
+            except Exception:
+                pass
     return settings
 
 
@@ -57,44 +119,63 @@ def update_channel_settings(channel=None, auto_pull=None, rerun_playbook=None, v
     if channel is not None and channel not in VALID_CHANNELS:
         raise ValueError(f"Invalid channel '{channel}'. Must be one of: {', '.join(VALID_CHANNELS)}")
 
-    if not os.path.exists(target_file):
-        return get_channel_settings(vars_file=target_file)
+    if os.path.exists(target_file):
+        with open(target_file, "r", encoding="utf-8") as f:
+            content = f.read()
 
-    with open(target_file, "r", encoding="utf-8") as f:
-        content = f.read()
+        if channel is not None:
+            if re.search(r"release_channel:\s*.*", content):
+                content = re.sub(
+                    r'release_channel:\s*["\']?[a-zA-Z0-9_-]+["\']?',
+                    f'release_channel: "{channel}"',
+                    content,
+                )
+            else:
+                content += f'\nrelease_channel: "{channel}"\n'
 
-    if channel is not None:
-        if re.search(r"release_channel:\s*.*", content):
-            content = re.sub(r'release_channel:\s*["\']?[a-zA-Z0-9_-]+["\']?', f'release_channel: "{channel}"', content)
-        else:
-            content += f'\nrelease_channel: "{channel}"\n'
+        if auto_pull is not None:
+            val = "true" if auto_pull else "false"
+            if re.search(r"schedule_auto_pull:\s*(true|false)", content, re.IGNORECASE):
+                content = re.sub(
+                    r"schedule_auto_pull:\s*(true|false)",
+                    f"schedule_auto_pull: {val}",
+                    content,
+                    flags=re.IGNORECASE,
+                )
+            else:
+                content += f"\nschedule_auto_pull: {val}\n"
 
-    if auto_pull is not None:
-        val = "true" if auto_pull else "false"
-        if re.search(r"schedule_auto_pull:\s*(true|false)", content, re.IGNORECASE):
-            content = re.sub(
-                r"schedule_auto_pull:\s*(true|false)",
-                f"schedule_auto_pull: {val}",
-                content,
-                flags=re.IGNORECASE,
+        if rerun_playbook is not None:
+            val = "true" if rerun_playbook else "false"
+            if re.search(r"schedule_rerun_playbook:\s*(true|false)", content, re.IGNORECASE):
+                content = re.sub(
+                    r"schedule_rerun_playbook:\s*(true|false)",
+                    f"schedule_rerun_playbook: {val}",
+                    content,
+                    flags=re.IGNORECASE,
+                )
+            else:
+                content += f"\nschedule_rerun_playbook: {val}\n"
+
+        with open(target_file, "w", encoding="utf-8") as f:
+            f.write(content)
+
+    # If operating in global installed mode (no custom vars_file), update active_channel pointer
+    # and ensure the target channel's isolated directory exists.
+    if vars_file is None and channel is not None and is_global_environment():
+        ch_dir = ensure_channel_directory(channel, source_dir=WORKSPACE_DIR)
+        ch_vars = os.path.join(ch_dir, "group_vars", "all.yml")
+        if os.path.exists(ch_vars) and os.path.abspath(ch_vars) != os.path.abspath(target_file):
+            update_channel_settings(
+                channel=channel,
+                auto_pull=auto_pull,
+                rerun_playbook=rerun_playbook,
+                vars_file=ch_vars,
             )
-        else:
-            content += f"\nschedule_auto_pull: {val}\n"
-
-    if rerun_playbook is not None:
-        val = "true" if rerun_playbook else "false"
-        if re.search(r"schedule_rerun_playbook:\s*(true|false)", content, re.IGNORECASE):
-            content = re.sub(
-                r"schedule_rerun_playbook:\s*(true|false)",
-                f"schedule_rerun_playbook: {val}",
-                content,
-                flags=re.IGNORECASE,
-            )
-        else:
-            content += f"\nschedule_rerun_playbook: {val}\n"
-
-    with open(target_file, "w", encoding="utf-8") as f:
-        f.write(content)
+        active_file = get_active_channel_file()
+        os.makedirs(os.path.dirname(active_file), exist_ok=True)
+        with open(active_file, "w", encoding="utf-8") as f:
+            f.write(f"{channel}\n")
 
     return get_channel_settings(vars_file=target_file)
 
@@ -109,7 +190,7 @@ def fetch_channels_manifest(manifest_url=None, timeout=5):
     source = "remote"
 
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "mac-os-setup-cli/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "bushel-cli/1.0"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
             data = json.loads(raw)
@@ -142,13 +223,14 @@ def fetch_channels_manifest(manifest_url=None, timeout=5):
     }
 
 
-def get_current_git_info():
-    """Return current git commit, branch, and tag in the workspace."""
+def get_current_git_info(repo_dir=None):
+    """Return current git commit, branch, and tag in the target workspace."""
+    target_dir = repo_dir or WORKSPACE_DIR
     info = {"commit": "unknown", "branch": "unknown", "tag": None, "dirty": False}
     try:
         c_res = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],
-            cwd=WORKSPACE_DIR,
+            cwd=target_dir,
             capture_output=True,
             text=True,
             timeout=5,
@@ -158,7 +240,7 @@ def get_current_git_info():
 
         b_res = subprocess.run(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=WORKSPACE_DIR,
+            cwd=target_dir,
             capture_output=True,
             text=True,
             timeout=5,
@@ -168,7 +250,7 @@ def get_current_git_info():
 
         t_res = subprocess.run(
             ["git", "describe", "--tags", "--exact-match"],
-            cwd=WORKSPACE_DIR,
+            cwd=target_dir,
             capture_output=True,
             text=True,
             timeout=5,
@@ -178,7 +260,7 @@ def get_current_git_info():
 
         s_res = subprocess.run(
             ["git", "status", "--porcelain"],
-            cwd=WORKSPACE_DIR,
+            cwd=target_dir,
             capture_output=True,
             text=True,
             timeout=5,
@@ -191,13 +273,17 @@ def get_current_git_info():
 
 
 def get_channel_status(vars_file=None):
-    """Return comprehensive status for the active channel, available channels, and git state."""
+    """Return comprehensive status for the active channel, available channels, environment, and git state."""
     settings = get_channel_settings(vars_file=vars_file)
     manifest = fetch_channels_manifest(settings["manifest_url"])
     channels_map = manifest.get("channels", {})
     active_ch = settings["channel"]
     target_info = channels_map.get(active_ch, {"tag": "unknown", "description": ""})
-    git_info = get_current_git_info()
+    global_mode = is_global_environment()
+    active_workspace = get_channel_install_dir(active_ch) if (global_mode and vars_file is None) else WORKSPACE_DIR
+    git_info = get_current_git_info(
+        repo_dir=active_workspace if os.path.exists(active_workspace) else WORKSPACE_DIR
+    )
 
     return {
         "active_channel": active_ch,
@@ -207,6 +293,8 @@ def get_channel_status(vars_file=None):
         "manifest_source": manifest.get("_source", "unknown"),
         "auto_pull": settings["auto_pull"],
         "rerun_playbook": settings["rerun_playbook"],
+        "environment": "global" if global_mode else "local",
+        "workspace_dir": active_workspace,
         "available_channels": channels_map,
         "git": git_info,
     }
@@ -214,8 +302,8 @@ def get_channel_status(vars_file=None):
 
 def sync_channel(channel=None, rerun_playbook=False, dry_run=False, vars_file=None):
     """
-    Synchronize local workspace with the target Git tag for the specified or active channel,
-    and optionally rerun the setup playbook.
+    Synchronize target workspace (or isolated channel folder in global mode) with the target Git tag
+    for the specified or active channel, and optionally rerun the setup playbook.
     """
     if channel:
         update_channel_settings(channel=channel, vars_file=vars_file)
@@ -223,18 +311,24 @@ def sync_channel(channel=None, rerun_playbook=False, dry_run=False, vars_file=No
     status = get_channel_status(vars_file=vars_file)
     active_channel = status["active_channel"]
     target_tag = status["target_tag"]
+    target_dir = status.get("workspace_dir", WORKSPACE_DIR)
+    if not os.path.exists(target_dir):
+        target_dir = WORKSPACE_DIR
 
     steps = []
     synced = False
 
     if dry_run:
-        steps.append(f"[DRY-RUN] Would fetch tags from origin and checkout tag '{target_tag}' for channel '{active_channel}'.")
+        steps.append(
+            f"[DRY-RUN] Would fetch tags from origin and checkout tag '{target_tag}' "
+            f"for channel '{active_channel}' in {target_dir}."
+        )
         synced = True
     else:
         try:
             fetch_res = subprocess.run(
                 ["git", "fetch", "--tags", "--quiet"],
-                cwd=WORKSPACE_DIR,
+                cwd=target_dir,
                 capture_output=True,
                 text=True,
                 timeout=20,
@@ -244,7 +338,7 @@ def sync_channel(channel=None, rerun_playbook=False, dry_run=False, vars_file=No
             # Check if target_tag exists in git tags
             tag_check = subprocess.run(
                 ["git", "rev-parse", "-q", "--verify", f"refs/tags/{target_tag}"],
-                cwd=WORKSPACE_DIR,
+                cwd=target_dir,
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -255,7 +349,7 @@ def sync_channel(channel=None, rerun_playbook=False, dry_run=False, vars_file=No
                 else:
                     co_res = subprocess.run(
                         ["git", "checkout", target_tag],
-                        cwd=WORKSPACE_DIR,
+                        cwd=target_dir,
                         capture_output=True,
                         text=True,
                         timeout=10,
@@ -266,7 +360,7 @@ def sync_channel(channel=None, rerun_playbook=False, dry_run=False, vars_file=No
                 # Fallback to git pull --ff-only on current branch if tag is not yet pushed
                 pull_res = subprocess.run(
                     ["git", "pull", "--ff-only"],
-                    cwd=WORKSPACE_DIR,
+                    cwd=target_dir,
                     capture_output=True,
                     text=True,
                     timeout=20,
@@ -291,6 +385,7 @@ def sync_channel(channel=None, rerun_playbook=False, dry_run=False, vars_file=No
     return {
         "channel": active_channel,
         "target_tag": target_tag,
+        "workspace_dir": target_dir,
         "synced": synced,
         "steps": steps,
         "playbook_run": playbook_run,

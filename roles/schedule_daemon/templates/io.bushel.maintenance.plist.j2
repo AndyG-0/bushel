@@ -7,7 +7,7 @@
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
-        <string>{{ playbook_dir }}/../scripts/run_cleanup.sh</string>
+        <string>{{ user_home }}/.local/share/bushel/channels/{{ release_channel | default('stable') }}/scripts/run_cleanup.sh</string>
     </array>
     <key>StartCalendarInterval</key>
     <dict>
@@ -17,9 +17,9 @@
         <integer>{{ schedule_daily_minute }}</integer>
     </dict>
     <key>StandardOutPath</key>
-    <string>{{ user_home }}/Library/Logs/mac-os-setup/daily-cleanup.log</string>
+    <string>{{ user_home }}/Library/Logs/bushel/daily-cleanup.log</string>
     <key>StandardErrorPath</key>
-    <string>{{ user_home }}/Library/Logs/mac-os-setup/daily-cleanup-error.log</string>
+    <string>{{ user_home }}/Library/Logs/bushel/daily-cleanup-error.log</string>
     <key>RunAtLoad</key>
     <false/>
 </dict>

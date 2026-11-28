@@ -6,9 +6,9 @@ dry_run: false
 user_home: "{{ lookup('env', 'HOME') }}"
 local_dir: "{{ user_home }}/.local"
 local_bin_dir: "{{ user_home }}/.local/bin"
-state_dir: "{{ user_home }}/.local/state/mac-os-setup"
-logs_dir: "{{ user_home }}/.local/state/mac-os-setup/logs"
-reports_dir: "{{ user_home }}/.local/share/mac-os-setup/reports"
+state_dir: "{{ user_home }}/.local/state/bushel"
+logs_dir: "{{ user_home }}/.local/state/bushel/logs"
+reports_dir: "{{ user_home }}/.local/share/bushel/reports"
 report_retention_days: 5
 large_file_threshold_mb: 100
 large_folder_threshold_mb: 500       # Minimum size in MB for reporting large folders
