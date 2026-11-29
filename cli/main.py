@@ -254,6 +254,8 @@ def _human_status(status):
         dl = ", ".join(f"{d['name']}={d['status']}" for d in bk["destinations"])
         print(f"Backup             : {'🟢' if bk['schedule_loaded'] else '🔴'} {bk['schedule']} [{dl}]"
               f"{' • due' if bk['any_due'] else ''}{'' if bk['passphrase_set'] else ' • ⚠️ no secrets passphrase'}")
+        if bk.get("state_source") == "installed Bushel":
+            print("                     ℹ️  history of the installed Bushel (this is a development checkout)")
         if bk.get("setup_complete") is False:
             print(f"                     🧭 setup incomplete, next: {bk.get('next_step')} (bushel backup setup)")
     print("=" * 75)
@@ -286,6 +288,8 @@ def cmd_run(args):
         res = sync_channel(rerun_playbook=False, dry_run=getattr(args, "dry_run", False))
         for step in res.get("steps", []):
             info(args, f"  • {step}")
+        if res.get("error"):
+            print(f"⚠️  Not updated: {res['error']}", file=sys.stderr)
 
     return run_and_report(args, playbook, tags=actions.parse_tags(getattr(args, "tags", None)))
 
@@ -578,6 +582,8 @@ def cmd_channel(args):
             print(f"🔄 Channel Sync [{r['channel']}] -> Tag: {r['target_tag']}")
             for step in r["steps"]:
                 print(f"  • {step}")
+            if not r["synced"]:
+                print(f"❌ Not updated: {r.get('error') or 'see the steps above'}")
 
         def plain(r):
             print_kv({k: v for k, v in r.items() if k != "steps"})
@@ -585,7 +591,8 @@ def cmd_channel(args):
                 print(f"step\t{_plain_value(step)}")
 
         emit(args, res, human=human, plain=plain)
-        return EXIT_OK
+        playbook_ok = not res.get("playbook_run") or res["playbook_run"].get("success", True)
+        return EXIT_OK if res["synced"] and playbook_ok else EXIT_FAILURE
 
     status = get_channel_status()
 

@@ -25,6 +25,7 @@ import backup_config as bc  # noqa: E402
 import backup_manager as bm  # noqa: E402
 import backup_schedule as bs  # noqa: E402
 import backup_setup as bsu  # noqa: E402
+import doctor  # noqa: E402
 
 JOBS = {}
 _JOBS_LOCK = threading.Lock()
@@ -114,6 +115,7 @@ def _save(cfg):
 def overview():
     cfg = _cfg()
     st = bm.get_backup_status(cfg)
+    state, _ = bm.display_state()
     return {
         "status": st,
         "config": {k: cfg[k] for k in ("machine_id", "schedule", "categories", "workspaces", "destinations")},
@@ -130,6 +132,11 @@ def overview():
         "icloud_available": os.path.isdir(bc.icloud_drive_dir()),
         "onedrive_available": bool(bc.onedrive_dirs()),
         "setup": bsu.setup_checklist(cfg),
+        "doctor": doctor.last_result(),
+        "home": {"enabled": bool(cfg["categories"].get("home")), "limit_mb": cfg["home"]["limit_mb"],
+                 "include": cfg["home"]["include"], "exclude": cfg["home"]["exclude"],
+                 "undecided": bm.undecided_items(cfg, state)},
+        "coverage": state.get("coverage", {}),
         "dest_kinds": list(bsu.DEST_KINDS),
         "default_names": dict(bsu.DEFAULT_NAMES),
     }
@@ -168,6 +175,18 @@ def handle_get(path, query):
             except bm.BackupError as e:
                 out.append({"destination": d["name"], "error": str(e), "machines": []})
         return {"backups": out}
+    if path == "/api/backup/doctor":
+        return {"result": doctor.last_result()}
+    if path == "/api/restore/browse":
+        import restore_manager as rm
+
+        cfg = _cfg()
+        arg = {k: query.get(k, [""])[0] for k in ("source", "machine", "category", "path")}
+        try:
+            return rm.browse(cfg, rm.resolve_source(cfg, arg["source"] or None), arg["machine"] or None,
+                             arg["category"] or None, arg["path"])
+        except (bm.BackupError, rm.RestoreError) as e:
+            raise ApiError(str(e))
     if path == "/api/backup/schedule/log":
         return bs.read_log(lines=int(query.get("lines", ["60"])[0] or 60))
     if path == "/api/backup/setup":
@@ -221,6 +240,38 @@ def handle_post(path, body):
 
         jid = start_job("verify", "Verify backup", verify, lambda r: backup_cli._human_verify(r["results"]))
         return {"ok": True, "job_id": jid, "label": "Verify backup"}
+
+    if path == "/api/backup/doctor":
+        cfg = _cfg()
+        jid = start_job("doctor", "Doctor", lambda p: {**doctor.run(cfg, progress=p), "success": True},
+                        doctor.print_human)
+        return {"ok": True, "job_id": jid, "label": "Doctor"}
+
+    if path == "/api/backup/home":
+        cfg = _cfg()
+        action = body.get("action")
+        if action == "scan":
+            def human(r):
+                print(f"{r['files']:,} files, {bm.human_bytes(r['bytes'])}; {len(r['secrets'])} private file(s) go to "
+                      f"the encrypted bundle")
+                for u in r["undecided"]:
+                    print(f"  needs a decision: ~/{u['path']} ({bm.human_bytes(u['bytes'])})")
+
+            jid = start_job("home", "Scan home folder", lambda p: bm.scan_home(cfg, progress=p), human)
+            return {"ok": True, "job_id": jid, "label": "Scan home folder"}
+        try:
+            if action in ("include", "exclude"):
+                if not body.get("items"):
+                    raise ApiError("Which item?")
+                bc.decide_home(cfg, body["items"], action == "include")
+            elif action in ("enable", "disable"):
+                bc.set_categories(cfg, ["home"], action == "enable")
+            else:
+                raise ApiError("action must be scan, include, exclude, enable or disable")
+        except bc.ConfigError as e:
+            raise ApiError(str(e))
+        _save(cfg)
+        return {"ok": True, "backup": overview()}
 
     if path == "/api/backup/setup":
         run = body.get("run") or "none"
@@ -347,6 +398,25 @@ def handle_post(path, body):
             raise ApiError(str(e))
         return {"ok": True, "passphrase_set": True}
 
+    if path == "/api/restore/paths":
+        import restore_manager as rm
+
+        cfg = _cfg()
+        try:
+            source = rm.resolve_source(cfg, body.get("source") or None)
+        except (bc.ConfigError, bm.BackupError) as e:
+            raise ApiError(str(e))
+        paths = body.get("paths")
+        if not isinstance(paths, list) or not paths:
+            raise ApiError("Provide 'paths' (list)")
+        dry = bool(body.get("dry_run", True))
+        label = f"Restore {len(paths)} item(s){' (dry-run)' if dry else ''}"
+        jid = start_job("restore", label, lambda p: rm.restore_paths(
+            cfg, source, body.get("category"), paths, machine_id=body.get("machine") or None,
+            to=body.get("to") or None, dry_run=dry, overwrite=bool(body.get("overwrite")), progress=p),
+            rm.print_paths_human)
+        return {"ok": True, "job_id": jid, "label": label}
+
     if path == "/api/restore":
         import restore_manager as rm
 
@@ -371,7 +441,7 @@ def handle_post(path, body):
 
 def dispatch(method, path, query=None, body=None):
     """Returns (data, status) or None when the path is not a backup endpoint."""
-    if not (path.startswith("/api/backup") or path == "/api/restore"):
+    if not (path.startswith("/api/backup") or path == "/api/restore" or path.startswith("/api/restore/")):
         return None
     try:
         data = handle_get(path, query or {}) if method == "GET" else handle_post(path, body)

@@ -204,6 +204,15 @@ def load_config_from_yaml(filepath):
 def get_active_config():
     """Load configuration from all.yml and environment with fallback to defaults."""
     cfg = load_config_from_yaml(DEFAULT_CONFIG_PATH)
+    cli_dir = os.path.join(REPO_ROOT, "cli")
+    if cli_dir not in sys.path:
+        sys.path.insert(0, cli_dir)
+    try:
+        import user_settings
+
+        cfg.update(user_settings.user_values())
+    except (ImportError, OSError) as e:
+        print(f"Could not read user settings: {e}", file=sys.stderr)
 
     if os.environ.get("BUSHEL_REPORTS_DIR"):
         reports_dir = os.path.expanduser(os.environ["BUSHEL_REPORTS_DIR"])

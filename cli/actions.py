@@ -432,6 +432,7 @@ def backup_summary():
     successes = [d["last_success"] for d in dests if d.get("last_success")]
     return {
         "configured": bool(dests),
+        "state_source": st.get("state_source"),
         "error": st.get("config_error"),
         "schedule": st["schedule"]["description"],
         "schedule_loaded": st["schedule"]["loaded"],

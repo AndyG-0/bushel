@@ -1,4 +1,4 @@
-.PHONY: help bootstrap install-global run setup tui gui status optional channel brew-autoupdate logs cleanup cleanup-dry update update-brew update-mas update-apps update-devtools check-outdated outdated storage blueprint schedule report check-disk all test lint ci
+.PHONY: help doctor bootstrap install-global run setup tui gui status optional channel brew-autoupdate logs cleanup cleanup-dry update update-brew update-mas update-apps update-devtools check-outdated outdated storage blueprint schedule report check-disk all test lint ci
 
 help:
 	@echo "🍎 Bushel — macOS Blueprint Setup, Maintenance & Disk Cleanup Suite"
@@ -8,6 +8,7 @@ help:
 	@echo "  make gui              - Launch Local Web / Desktop GUI Dashboard"
 	@echo "  make tui              - Launch interactive Terminal User Interface (default)"
 	@echo "  make status           - Show CLI status (last run, channel, brew auto-update, disk)"
+	@echo "  make doctor           - Test whether this Mac could be restored from its backups"
 	@echo ""
 	@echo "Provisioning & Channels:"
 	@echo "  make bootstrap        - Zero-to-hero bootstrap (Xcode CLT, Brew, Python, Ansible & global install)"
@@ -62,6 +63,9 @@ tui:
 
 status:
 	@python3 -m cli.main status
+
+doctor:
+	@./bushel doctor
 
 optional:
 	@python3 -m cli.main optional list

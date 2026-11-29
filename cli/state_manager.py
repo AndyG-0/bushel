@@ -333,6 +333,8 @@ def execute_playbook(
             lf.write(header)
             lf.flush()
 
+            import user_settings  # imported here: user_settings needs this module
+
             env = os.environ.copy()
             env["PATH"] = (
                 "/opt/homebrew/bin:/opt/homebrew/sbin:/opt/podman/bin:"
@@ -341,6 +343,7 @@ def execute_playbook(
             env["BUSHEL_ENV"] = bushel_env
             env["BUSHEL_STATE_DIR"] = STATE_DIR
             env["BUSHEL_REPORTS_DIR"] = reports_dir
+            env["BUSHEL_SETTINGS_FILE"] = user_settings.settings_path()
 
             proc = subprocess.Popen(
                 cmd,

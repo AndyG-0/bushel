@@ -155,11 +155,23 @@ ACTIVE_CHANNEL_FILE="$BUSHEL_SHARE_DIR/active_channel"
 
 echo "📡 Configuring isolated channel installation: $TARGET_CHANNEL ($CHANNEL_INSTALL_DIR)"
 
-# Preserve existing user configuration (non-destructive by default)
+# Settings live in settings.yml, outside the release. Older installs saved them into the tracked
+# group_vars/all.yml: keep that file and the version it was based on, so the edits can be moved.
 BACKUP_VARS=""
-if [[ "$FORCE_CONFIG" == "false" ]] && [[ -f "$CHANNEL_INSTALL_DIR/group_vars/all.yml" ]]; then
-    BACKUP_VARS="$(mktemp)"
-    cp "$CHANNEL_INSTALL_DIR/group_vars/all.yml" "$BACKUP_VARS"
+BASE_VARS=""
+INSTALLED_VARS="$CHANNEL_INSTALL_DIR/group_vars/all.yml"
+if [[ "$FORCE_CONFIG" == "false" ]] && [[ -f "$INSTALLED_VARS" ]]; then
+    if [[ -d "$CHANNEL_INSTALL_DIR/.git" ]]; then
+        BASE_VARS="$(mktemp)"
+        if ! git -C "$CHANNEL_INSTALL_DIR" show HEAD:group_vars/all.yml > "$BASE_VARS" 2>/dev/null; then
+            rm -f "$BASE_VARS"
+            BASE_VARS=""
+        fi
+    fi
+    if [[ -z "$BASE_VARS" ]] || ! cmp -s "$BASE_VARS" "$INSTALLED_VARS"; then
+        BACKUP_VARS="$(mktemp)"
+        cp "$INSTALLED_VARS" "$BACKUP_VARS"
+    fi
 fi
 
 if [[ -n "$LOCAL_REPO_DIR" ]]; then
@@ -221,25 +233,43 @@ except Exception:
 
     if [[ -n "$TARGET_TAG" ]]; then
         if git -C "$CHANNEL_INSTALL_DIR" rev-parse -q --verify "refs/tags/$TARGET_TAG" &>/dev/null; then
-            git -C "$CHANNEL_INSTALL_DIR" checkout --quiet "$TARGET_TAG"
+            # The edited settings file is saved above (or --force-config discards it)
+            git -C "$CHANNEL_INSTALL_DIR" checkout --quiet HEAD -- group_vars/all.yml || true
+            if ! git -C "$CHANNEL_INSTALL_DIR" checkout --quiet "$TARGET_TAG"; then
+                if [[ -n "$BACKUP_VARS" ]]; then
+                    cp "$BACKUP_VARS" "$INSTALLED_VARS"
+                fi
+                echo "❌ Could not update $CHANNEL_INSTALL_DIR to $TARGET_TAG: it has local changes (see above)." >&2
+                echo "💡 Commit or discard them there (git status), then run this again." >&2
+                exit 1
+            fi
             echo "🏷️  Checked out channel '$TARGET_CHANNEL' tag: $TARGET_TAG"
         fi
     fi
 fi
 
-# Restore preserved user group_vars/all.yml if it existed prior to bootstrap
-if [[ -n "$BACKUP_VARS" ]] && [[ -f "$BACKUP_VARS" ]]; then
-    cp "$BACKUP_VARS" "$CHANNEL_INSTALL_DIR/group_vars/all.yml"
-    rm -f "$BACKUP_VARS"
-fi
-
-# Ensure release_channel in the installed channel's group_vars/all.yml matches TARGET_CHANNEL
-if [[ -f "$CHANNEL_INSTALL_DIR/group_vars/all.yml" ]] && command -v python3 &>/dev/null; then
-    PYTHONPATH="$CHANNEL_INSTALL_DIR/cli" python3 -c "
+# Save user settings outside the release, so the checkout stays clean and can be updated
+SETTINGS_TOOL="$CHANNEL_INSTALL_DIR/cli/user_settings.py"
+if [[ -f "$SETTINGS_TOOL" ]] && command -v python3 &>/dev/null; then
+    if [[ "$FORCE_CONFIG" == "true" ]]; then
+        BUSHEL_ENV=global python3 "$SETTINGS_TOOL" reset
+    elif [[ -n "$BACKUP_VARS" ]]; then
+        BUSHEL_ENV=global python3 "$SETTINGS_TOOL" migrate --live "$BACKUP_VARS" --base "${BASE_VARS:-$INSTALLED_VARS}"
+    fi
+    BUSHEL_ENV=global python3 "$SETTINGS_TOOL" set release_channel "$TARGET_CHANNEL"
+else
+    # Releases before settings.yml keep their settings in group_vars/all.yml
+    if [[ -n "$BACKUP_VARS" ]]; then
+        cp "$BACKUP_VARS" "$INSTALLED_VARS"
+    fi
+    if [[ -f "$INSTALLED_VARS" ]] && command -v python3 &>/dev/null; then
+        PYTHONPATH="$CHANNEL_INSTALL_DIR/cli" python3 -c "
 from channel_manager import update_channel_settings
-update_channel_settings(channel='$TARGET_CHANNEL', vars_file='$CHANNEL_INSTALL_DIR/group_vars/all.yml')
+update_channel_settings(channel='$TARGET_CHANNEL', vars_file='$INSTALLED_VARS')
 "
+    fi
 fi
+rm -f "$BACKUP_VARS" "$BASE_VARS"
 
 chmod +x "$CHANNEL_INSTALL_DIR/bushel" \
          "$CHANNEL_INSTALL_DIR/scripts/bootstrap.sh" \

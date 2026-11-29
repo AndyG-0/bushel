@@ -7,6 +7,8 @@ Provides a REST API and single-page dashboard backed by the same action layer (c
 import os
 import sys
 import json
+import socket
+import ipaddress
 import threading
 import subprocess
 import urllib.parse
@@ -99,6 +101,21 @@ class MacSetupGUIHandler(BaseHTTPRequestHandler):
         if os.environ.get("MAC_SETUP_GUI_DEBUG"):
             super().log_message(fmt, *args)
 
+    def _trusted(self):
+        """Only pages of this server may use the API: no other website (Origin) and no rebound DNS name (Host)."""
+        host = self.headers.get("Host", "")
+        name = urllib.parse.urlsplit("//" + host).hostname or ""
+        bound = self.server.server_address[0]
+        origin = self.headers.get("Origin")
+        local = {"127.0.0.1", "localhost", "::1", bound}
+        if bound in ("0.0.0.0", "::"):  # --host asked for it: reachable by address, still not by a foreign name
+            try:
+                ipaddress.ip_address(name)
+                local.add(name)
+            except ValueError:
+                local.add(socket.gethostname().lower())
+        return name in local and origin in (None, f"http://{host}")
+
     def _send_json(self, data, status_code=200):
         payload = json.dumps(data, indent=2).encode("utf-8")
         self.send_response(status_code)
@@ -131,6 +148,8 @@ class MacSetupGUIHandler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self):
+        if not self._trusted():
+            return self._send_json({"error": "Request refused: not from this page"}, status_code=403)
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
@@ -216,6 +235,8 @@ class MacSetupGUIHandler(BaseHTTPRequestHandler):
         self._send_json({"error": f"Unknown endpoint: {path}"}, status_code=404)
 
     def do_POST(self):
+        if not self._trusted():
+            return self._send_json({"error": "Request refused: not from this page"}, status_code=403)
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         body = self._read_json_body()
@@ -326,7 +347,7 @@ class MacSetupGUIHandler(BaseHTTPRequestHandler):
                     rerun_playbook=bool(body.get("rerun", False)),
                     dry_run=bool(body.get("dry_run", False)),
                 )
-                return self._send_json({"ok": True, "sync": res, "status": get_channel_status()})
+                return self._send_json({"ok": bool(res["synced"]), "error": res.get("error"), "sync": res, "status": get_channel_status()})
 
             if channel:
                 update_channel_settings(channel=channel)

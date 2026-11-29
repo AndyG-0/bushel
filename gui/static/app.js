@@ -32,13 +32,40 @@ function showToast(msg) {
 }
 
 // Tab switching
+const TAB_TITLES = {
+  overview: ["Overview & System Status", "Real-time playbook status, installed blueprint components, channels, and storage"],
+  upgrades: ["Upgrades", "Scan for and install updates"],
+  blueprint: ["Core Blueprint", "What every Mac set up with Bushel gets"],
+  optional: ["Optional Installs", "Pick extra apps and tools"],
+  storage: ["Storage & Cleanup", "See what uses space and free it"],
+  automation: ["Channels & Automation", "Release channel, Homebrew and the daily run"],
+  backup: ["Backup & Restore", "Back up this Mac, and check that it could be restored"],
+  logs: ["Logs & Run History", "Run a playbook and read past output"],
+};
+
+function setMenu(open) {
+  document.getElementById("sidebar").classList.toggle("open", open);
+  document.getElementById("menu-toggle").setAttribute("aria-expanded", String(open));
+}
+document.getElementById("menu-toggle").addEventListener("click", () =>
+  setMenu(!document.getElementById("sidebar").classList.contains("open")));
+document.addEventListener("keydown", (ev) => ev.key === "Escape" && setMenu(false));
+document.querySelector(".main-content").addEventListener("click", (ev) => {
+  if (!ev.target.closest("#menu-toggle")) setMenu(false);
+});
+
 document.querySelectorAll(".nav-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
+    setMenu(false);
     document.querySelectorAll(".nav-btn").forEach((b) => b.classList.remove("active"));
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
     btn.classList.add("active");
     const tab = btn.getAttribute("data-tab");
     document.getElementById(`tab-${tab}`).classList.add("active");
+    const [title, subtitle] = TAB_TITLES[tab];
+    document.getElementById("page-title").textContent = title;
+    document.getElementById("page-subtitle").textContent = subtitle;
+    document.querySelectorAll(".overview-only").forEach((el) => el.classList.toggle("hidden", tab !== "overview"));
     if (tab === "logs") loadLogsTab();
     if (tab === "upgrades" && !appState.upgradeTargets) loadUpgradeTargets();
     if (tab === "backup") loadBackupTab();
@@ -113,7 +140,7 @@ function renderOverview() {
     sideRun.className = "pill pill-neutral";
   }
   metaEl.textContent = lr.playbook
-    ? `${lr.playbook} • ${lr.duration_seconds || 0}s • ${lr.completed_at || lr.started_at || ""}`
+    ? `${lr.playbook} • ${lr.duration_seconds || 0}s • ${String(lr.completed_at || lr.started_at || "").replace("T", " ").slice(0, 16)}`
     : "No playbook runs recorded yet";
 
   const ch = st.channel || {};
@@ -464,13 +491,14 @@ async function syncChannelNow(rerun, dryRun = false) {
   const channel = document.getElementById("channel-select").value;
   showToast(`${dryRun ? "Dry-run syncing" : "Syncing"} channel '${channel}' from GitHub Pages...`);
   const res = await apiPost("/api/channel", { action: "sync", channel, rerun, dry_run: dryRun });
-  if (res.error) {
+  if (res.error && !res.sync) {
     showToast(`Error: ${res.error}`);
     return;
   }
   const steps = res.sync?.steps || [];
   document.getElementById("channel-sync-steps").innerHTML = steps.map((s) => `<li>${escapeHtml(s)}</li>`).join("");
-  showToast(`${dryRun ? "Dry-run: " : ""}channel '${channel}' -> tag ${res.sync?.target_tag || ""}`);
+  if (res.sync && !res.sync.synced) showToast(`Not updated: ${res.sync.error || "see the steps"}`);
+  else showToast(`${dryRun ? "Dry-run: " : ""}channel '${channel}' -> tag ${res.sync?.target_tag || ""}`);
   await refreshAll();
 }
 
@@ -627,6 +655,7 @@ async function pollLiveRun() {
 
   if (chunk.done) {
     showToast(`${live.label || live.runId}: ${chunk.success ? "completed successfully" : "failed"}.`);
+    if (chunk.kind === "home" && chunk.result) homeScan = chunk.result;
     await refreshAll();
     if (document.getElementById("tab-logs").classList.contains("active")) loadLogsTab();
     if (live.kind === "job" && document.getElementById("tab-backup").classList.contains("active")) loadBackupTab();
@@ -688,7 +717,7 @@ async function loadLogsTab(runId) {
             <td>${escapeHtml(h.playbook)}</td>
             <td>${escapeHtml(h.channel || "stable")}</td>
             <td>${escapeHtml(h.duration_seconds ?? 0)}s</td>
-            <td>${escapeHtml(h.started_at)}</td>
+            <td>${fmtStamp(h.started_at)}</td>
             <td>${action}</td>
           </tr>
         `;
@@ -745,6 +774,22 @@ function backupPill(status) {
   return `<span class="pill ${map[status] || "pill-neutral"}">${escapeHtml(String(status || "never").toUpperCase())}</span>`;
 }
 
+function worstStatus(run) {
+  const all = Object.values(run.destinations || {});
+  return ["failed", "missed", "partial", "skipped", "ok"].find((s) => all.includes(s)) || (run.success ? "ok" : "failed");
+}
+
+function fmtBytes(n) {
+  if (n == null) return "";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1000 && i < units.length - 1) {
+    n /= 1000;
+    i += 1;
+  }
+  return `${i && n < 10 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
+}
+
 function fmtStamp(v) {
   return v ? escapeHtml(String(v).replace("T", " ").slice(0, 16)) : '<span class="muted">never</span>';
 }
@@ -757,6 +802,43 @@ async function loadBackupTab() {
   }
   appState.backup = data;
   renderBackupTab();
+}
+
+function fillBackupSettings(data) {
+  const st = data.status;
+  const cfg = data.config;
+  // Schedule
+  const sch = cfg.schedule;
+  document.getElementById("bk-sch-frequency").value = sch.frequency;
+  document.getElementById("bk-sch-time").value = `${String(sch.hour).padStart(2, "0")}:${String(sch.minute).padStart(2, "0")}`;
+  document.getElementById("bk-sch-weekday").value = String(sch.weekday);
+  document.getElementById("bk-sch-enabled").checked = !!sch.enabled;
+  document.getElementById("bk-sch-catchup").checked = !!sch.catch_up;
+  document.getElementById("bk-sch-ac").checked = !!sch.require_ac_power;
+  document.getElementById("bk-sch-priority").value = sch.priority || "auto";
+  document.getElementById("bk-sch-status").textContent =
+    `${st.schedule.description} • LaunchAgent ${st.schedule.installed ? "installed" : "not installed"}, ${st.schedule.loaded ? "loaded" : "not loaded"}`;
+
+  // Categories (backup) + restore category picker
+  document.getElementById("bk-categories").innerHTML = data.categories
+    .map((c) => `
+      <label class="checklist-row">
+        <input type="checkbox" data-bk-cat="${escapeHtml(c.id)}" ${c.enabled ? "checked" : ""} />
+        <span><strong>${escapeHtml(c.id)}</strong> ${c.essential ? '<span class="pill pill-info">essential</span>' : ""}
+          <span class="muted">${escapeHtml(c.label)}</span></span>
+      </label>`)
+    .join("");
+  // Workspaces & excludes
+  const ws = cfg.workspaces;
+  document.getElementById("bk-ws-roots").value = (ws.roots || []).join("\n");
+  document.getElementById("bk-ws-gitignore").checked = !!ws.respect_gitignore;
+  document.getElementById("bk-ws-ignorefile").value = ws.ignore_file || "";
+  document.getElementById("bk-photos").value = data.photos_library || "include";
+  document.getElementById("bk-photos-help").textContent = data.photos_help || "";
+  document.getElementById("bk-ws-gitignore-help").textContent = data.gitignore_help || "";
+  document.getElementById("bk-excludes").value = (data.excludes || []).join("\n");
+  settingsBaseline = settingsSnapshot();
+  updateSaveBar();
 }
 
 function renderBackupTab() {
@@ -772,8 +854,12 @@ function renderBackupTab() {
     <strong>Machine:</strong> <code>${escapeHtml(st.machine_id)}</code> •
     <strong>Schedule:</strong> ${escapeHtml(st.schedule.description)} ${st.schedule.loaded ? '<span class="pill pill-success">LOADED</span>' : '<span class="pill pill-neutral">NOT LOADED</span>'} •
     <strong>Secrets passphrase:</strong> ${st.passphrase_set ? "✅ in Keychain" : "⚠️ not set"} •
-    <strong>Last run:</strong> ${lr.finished_at ? `${fmtStamp(lr.finished_at)} ${backupPill(lr.status)}` : '<span class="muted">never</span>'}
+    <strong>Last run:</strong> ${lr.finished_at ? `${fmtStamp(lr.finished_at)} ${backupPill(worstStatus(lr))}` : '<span class="muted">never</span>'}
     ${st.running ? ' • <span class="pill pill-info">BACKUP RUNNING</span>' : ""}`;
+
+  renderReadiness(data.doctor);
+  renderHome(data.home);
+  renderCoverage(data);
 
   // Destinations
   const tbody = document.getElementById("bk-dest-tbody");
@@ -808,40 +894,12 @@ function renderBackupTab() {
     if (enabled.length === 1) rsSource.value = enabled[0].name;
   }
 
-  // Schedule
-  const sch = cfg.schedule;
-  document.getElementById("bk-sch-frequency").value = sch.frequency;
-  document.getElementById("bk-sch-time").value = `${String(sch.hour).padStart(2, "0")}:${String(sch.minute).padStart(2, "0")}`;
-  document.getElementById("bk-sch-weekday").value = String(sch.weekday);
-  document.getElementById("bk-sch-enabled").checked = !!sch.enabled;
-  document.getElementById("bk-sch-catchup").checked = !!sch.catch_up;
-  document.getElementById("bk-sch-ac").checked = !!sch.require_ac_power;
-  document.getElementById("bk-sch-priority").value = sch.priority || "auto";
-  document.getElementById("bk-sch-status").textContent =
-    `${st.schedule.description} • LaunchAgent ${st.schedule.installed ? "installed" : "not installed"}, ${st.schedule.loaded ? "loaded" : "not loaded"}`;
-
-  // Categories (backup) + restore category picker
-  document.getElementById("bk-categories").innerHTML = data.categories
-    .map((c) => `
-      <label class="checklist-row">
-        <input type="checkbox" data-bk-cat="${escapeHtml(c.id)}" ${c.enabled ? "checked" : ""} />
-        <span><strong>${escapeHtml(c.id)}</strong> ${c.essential ? '<span class="pill pill-info">essential</span>' : ""}
-          <span class="muted">${escapeHtml(c.label)}</span></span>
-      </label>`)
-    .join("");
-  document.getElementById("rs-categories").innerHTML = data.categories
-    .map((c) => `<label class="badge-toggle"><input type="checkbox" data-rs-cat="${escapeHtml(c.id)}" checked /> ${escapeHtml(c.id)}</label>`)
-    .join("");
-
-  // Workspaces & excludes
-  const ws = cfg.workspaces;
-  document.getElementById("bk-ws-roots").value = (ws.roots || []).join("\n");
-  document.getElementById("bk-ws-gitignore").checked = !!ws.respect_gitignore;
-  document.getElementById("bk-ws-ignorefile").value = ws.ignore_file || "";
-  document.getElementById("bk-photos").value = data.photos_library || "include";
-  document.getElementById("bk-photos-help").textContent = data.photos_help || "";
-  document.getElementById("bk-ws-gitignore-help").textContent = data.gitignore_help || "";
-  document.getElementById("bk-excludes").value = (data.excludes || []).join("\n");
+  if (!document.querySelector("[data-rs-cat]")) {
+    document.getElementById("rs-categories").innerHTML = data.categories
+      .map((c) => `<label class="badge-toggle"><input type="checkbox" data-rs-cat="${escapeHtml(c.id)}" checked /> ${escapeHtml(c.id)}</label>`)
+      .join("");
+  }
+  if (!dirtyGroups().length) fillBackupSettings(data);
 
   renderSetupChecklist(data.setup);
   wizardSeed(data);
@@ -851,6 +909,232 @@ function renderBackupTab() {
     ? "✅ A passphrase is stored in the login Keychain. Setting a new one applies to future bundles."
     : "⚠️ No passphrase set: secrets are skipped until you set one.";
 }
+
+// ---- Unsaved settings: one bar for every settings card of this tab ----
+let settingsBaseline = null;
+
+const SETTINGS_GROUPS = {
+  categories: ["Categories", () => [...document.querySelectorAll("[data-bk-cat]")].map((el) => [el.dataset.bkCat, el.checked]), () => backupSaveCategories()],
+  workspaces: ["Workspaces", () => ["bk-ws-roots", "bk-ws-gitignore", "bk-ws-ignorefile"].map(fieldValue), () => backupSaveWorkspaces()],
+  photos: ["Photos", () => fieldValue("bk-photos"), () => backupSavePhotos()],
+  excludes: ["Excludes", () => fieldValue("bk-excludes"), () => backupSaveExcludes()],
+  schedule: ["Schedule", () => ["frequency", "time", "weekday", "enabled", "catchup", "ac", "priority"].map((f) => fieldValue(`bk-sch-${f}`)), () => backupSaveSchedule()],
+};
+
+function fieldValue(id) {
+  const el = document.getElementById(id);
+  return el.type === "checkbox" ? el.checked : el.value;
+}
+
+function settingsSnapshot() {
+  return Object.fromEntries(Object.entries(SETTINGS_GROUPS).map(([k, g]) => [k, JSON.stringify(g[1]())]));
+}
+
+function dirtyGroups() {
+  if (!settingsBaseline) return [];
+  const now = settingsSnapshot();
+  return Object.keys(SETTINGS_GROUPS).filter((k) => now[k] !== settingsBaseline[k]);
+}
+
+function updateSaveBar() {
+  const dirty = dirtyGroups();
+  document.getElementById("bk-savebar").classList.toggle("hidden", !dirty.length);
+  const note = dirty.includes("schedule") ? " (reloads the LaunchAgent)" : "";
+  document.getElementById("bk-savebar-text").textContent = `Unsaved: ${dirty.map((k) => SETTINGS_GROUPS[k][0]).join(", ")}${note}`;
+}
+
+async function backupSaveAll() {
+  for (const k of dirtyGroups()) {
+    if (!(await SETTINGS_GROUPS[k][2]())) return updateSaveBar(); // the error is shown; the rest stays unsaved
+    settingsBaseline[k] = settingsSnapshot()[k];
+  }
+  updateSaveBar();
+  showToast("Backup settings saved.");
+  await loadBackupTab();
+  refreshAll();
+}
+
+function backupDiscard() {
+  settingsBaseline = null;
+  renderBackupTab();
+}
+
+document.getElementById("tab-backup").addEventListener("input", updateSaveBar);
+document.getElementById("tab-backup").addEventListener("change", updateSaveBar);
+window.addEventListener("beforeunload", (ev) => dirtyGroups().length && ev.preventDefault());
+
+// ---- Sub-tabs ----
+function scrollMotion() {
+  return matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+}
+
+function showPane(name, focus = false) {
+  document.querySelectorAll(".sub-tab").forEach((t) => {
+    const on = t.dataset.pane === name;
+    t.classList.toggle("active", on);
+    t.setAttribute("aria-selected", String(on));
+    t.tabIndex = on ? 0 : -1;
+    if (on && focus) t.focus();
+    if (on) t.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
+  document.querySelectorAll(".bk-pane").forEach((p) => p.classList.toggle("active", p.id === `bk-pane-${name}`));
+}
+
+document.querySelector(".sub-tabs").addEventListener("click", (ev) => ev.target.dataset.pane && showPane(ev.target.dataset.pane));
+document.querySelector(".sub-tabs").addEventListener("keydown", (ev) => {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[ev.key];
+  if (!step) return;
+  ev.preventDefault();
+  const names = [...document.querySelectorAll(".sub-tab")].map((t) => t.dataset.pane);
+  const at = names.indexOf(document.querySelector(".sub-tab.active").dataset.pane);
+  showPane(names[(at + step + names.length) % names.length], true);
+});
+
+// ---- Readiness ----
+const CHECK_ICONS = { ok: ["✓", "OK"], warn: ["!", "Warning"], fail: ["✗", "Problem"] };
+
+function renderReadiness(res) {
+  const sum = document.getElementById("bk-ready-summary");
+  const list = document.getElementById("bk-ready-checks");
+  sum.className = `ready-summary ${res ? res.status : ""}`;
+  if (!res) {
+    sum.textContent = "Not checked yet";
+    document.getElementById("bk-ready-meta").textContent = "Check now tests the destinations, the secrets bundle and a sample restore. It changes nothing.";
+    list.innerHTML = "";
+    return;
+  }
+  sum.textContent = res.summary;
+  document.getElementById("bk-ready-meta").textContent = `Checked ${String(res.checked_at).replace("T", " ").slice(0, 16)}`;
+  const order = ["fail", "warn", "ok"];
+  list.innerHTML = [...res.checks]
+    .sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status))
+    .map((c) => {
+      const [icon, word] = CHECK_ICONS[c.status] || ["?", c.status];
+      const items = (c.items || []).length
+        ? `<details><summary>${c.items.length} item${c.items.length > 1 ? "s" : ""}</summary><ul>${c.items.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul></details>`
+        : "";
+      return `<li class="check ${escapeHtml(c.status)}"><span class="check-icon" role="img" aria-label="${escapeHtml(word)}">${icon}</span>
+        <div><strong>${escapeHtml(c.title)}</strong> <span class="muted">${escapeHtml(c.detail)}</span>${items}
+        ${c.fix ? `<div class="check-fix">→ ${escapeHtml(c.fix)}</div>` : ""}</div></li>`;
+    })
+    .join("");
+}
+
+async function backupDoctor() {
+  startJob(await backupPost("/api/backup/doctor", {}), "Doctor");
+}
+
+// ---- Home folder ----
+let homeScan = null;
+
+function renderHome(home) {
+  const items = homeScan ? homeScan.undecided : home.undecided;
+  const decided = new Set([...home.include, ...home.exclude]);
+  const open = items.filter((u) => !decided.has(u.path));
+  const rows = open.map((u) => `<li class="checklist-row"><span><strong>~/${escapeHtml(u.path)}</strong> <span class="muted">${fmtBytes(u.bytes)}</span></span>
+      <span class="nowrap"><button class="btn btn-secondary btn-sm" data-home-include="${escapeHtml(u.path)}">Back up</button>
+      <button class="btn btn-secondary btn-sm" data-home-exclude="${escapeHtml(u.path)}">Leave out</button></span></li>`);
+  const chosen = [["include", "Backed up"], ["exclude", "Left out"]]
+    .filter(([k]) => home[k].length)
+    .map(([k, label]) => `<p class="muted">${label}: ${home[k].map((i) => `<code>~/${escapeHtml(i)}</code>`).join(" ")}</p>`);
+  const scan = homeScan
+    ? `<details open><summary>${homeScan.files.toLocaleString()} files, ${fmtBytes(homeScan.bytes)} would be backed up; ${homeScan.secrets.length} private files go to the encrypted bundle</summary>
+       <div class="table-wrap"><table class="history-table"><tbody>${homeScan.items.slice(0, 40).map((i) => `<tr><td>~/${escapeHtml(i.path)}</td><td class="num">${i.files.toLocaleString()} files</td><td class="num">${fmtBytes(i.bytes)}</td></tr>`).join("")}</tbody></table></div></details>`
+    : "";
+  document.getElementById("bk-home").innerHTML = `
+    <p>${home.enabled ? "On" : "Off: new folders in home are not backed up."}
+      <button class="btn btn-sm ${home.enabled ? "btn-secondary" : "btn-primary"}" data-home-switch="${home.enabled ? "disable" : "enable"}">${home.enabled ? "Turn off" : "Turn on"}</button></p>
+    ${open.length ? `<p class="needs-decision">Needs a decision: ${open.length}</p><ul class="checklist plain">${rows.join("")}</ul>` : ""}
+    ${chosen.join("")}${scan}`;
+}
+
+async function backupHome(action, items) {
+  if (action === "enable" && !homeScan) return showToast("Scan sizes first, so you know how much will be added.");
+  const res = await backupPost("/api/backup/home", { action, items });
+  if (!res) return;
+  if (res.job_id) return startJob(res, "Scan home folder");
+  appState.backup = res.backup;
+  // The switch is also a category checkbox: keep both in step without dropping other unsaved edits.
+  const box = document.querySelector('[data-bk-cat="home"]');
+  if (box && (action === "enable" || action === "disable")) {
+    const wasClean = !dirtyGroups().includes("categories");
+    box.checked = action === "enable";
+    if (wasClean) settingsBaseline.categories = settingsSnapshot().categories;
+  }
+  renderBackupTab();
+  updateSaveBar();
+}
+
+// ---- Coverage ----
+function renderCoverage(data) {
+  document.getElementById("bk-coverage").innerHTML = data.categories
+    .map((c) => {
+      const v = data.coverage[c.id];
+      return `<tr><td><strong>${escapeHtml(c.id)}</strong> <span class="muted">${escapeHtml(c.label)}</span></td>
+        <td>${c.enabled ? "✓" : '<span class="muted">off</span>'}</td>
+        <td class="num">${v ? v.files.toLocaleString() : "–"}</td><td class="num">${v ? fmtBytes(v.bytes) : "–"}</td>
+        <td>${v ? fmtStamp(v.at) : '<span class="muted">at the next backup</span>'}</td></tr>`;
+    })
+    .join("");
+}
+
+// ---- Restore single files ----
+const browser = { category: "", path: "", entries: [], source: "", machine: "" };
+
+async function browseGo(category, path) {
+  const list = document.getElementById("br-list");
+  if (!category) {
+    browser.source = document.getElementById("rs-source").value.trim();
+    browser.machine = document.getElementById("rs-machine").value.trim();
+  }
+  list.innerHTML = '<p class="muted">Reading the backup…</p>';
+  const q = new URLSearchParams({ source: browser.source, machine: browser.machine, category, path });
+  const res = await apiGet(`/api/restore/browse?${q}`);
+  if (res.error) {
+    list.innerHTML = `<p class="muted">⚠️ ${escapeHtml(res.error)}</p>`;
+    return;
+  }
+  Object.assign(browser, { category, path: res.path, entries: res.entries });
+  const parts = res.path ? res.path.split("/") : [];
+  const crumb = (label, cat, p, last) => last ? `<span aria-current="page">${escapeHtml(label)}</span>`
+    : `<button class="link-btn" data-br-cat="${escapeHtml(cat)}" data-br-path="${escapeHtml(p)}">${escapeHtml(label)}</button>`;
+  const crumbs = [crumb(res.machine_id, "", "", !category)];
+  if (category) crumbs.push(crumb(category, category, "", !parts.length));
+  parts.forEach((n, i) => crumbs.push(crumb(n, category, parts.slice(0, i + 1).join("/"), i === parts.length - 1)));
+  document.getElementById("br-crumbs").innerHTML = crumbs.join(" › ");
+  list.innerHTML = res.entries.length
+    ? `<table class="history-table"><tbody>${res.entries.map((e) => `<tr>
+        <td class="pick">${category ? `<input type="checkbox" data-br-pick="${escapeHtml(e.path)}" aria-label="Select ${escapeHtml(e.name)}" />` : ""}</td>
+        <td>${e.type === "dir" ? `<button class="link-btn" data-br-cat="${escapeHtml(e.category || category)}" data-br-path="${escapeHtml(e.path)}">📁 ${escapeHtml(e.name)}</button>`
+          : `${e.type === "link" ? "🔗" : "📄"} ${escapeHtml(e.name)}${e.to ? ` <span class="muted">→ ${escapeHtml(e.to)}</span>` : ""}`}</td>
+        <td class="num">${fmtBytes(e.size)}</td>
+        <td class="num">${e.mtime && e.type === "file" ? escapeHtml(new Date(e.mtime * 1000).toLocaleString()) : ""}</td></tr>`).join("")}</tbody></table>
+       ${res.truncated ? `<p class="muted">Only the first ${res.entries.length.toLocaleString()} are shown. Select the folder itself one level up, or use <code>bushel restore --path</code>.</p>` : ""}`
+    : '<p class="muted">Empty folder.</p>';
+  document.getElementById("br-actions").classList.add("hidden");
+}
+
+async function browseRestore(dryRun) {
+  const paths = [...document.querySelectorAll("[data-br-pick]:checked")].map((el) => el.dataset.brPick);
+  if (!paths.length) return showToast("Select a file or folder first.");
+  const to = document.getElementById("br-to").value.trim();
+  if (!dryRun && !to && !confirm(`Put ${paths.length} item(s) back in place? Files that differ are kept as *.bushel-pre-restore.`)) return;
+  startJob(await backupPost("/api/restore/paths", { source: browser.source || null, machine: browser.machine || null,
+    category: browser.category, paths, to: to || null, dry_run: dryRun }), "Restore");
+}
+
+document.addEventListener("click", (ev) => {
+  const t = ev.target.closest?.("[data-br-path],[data-home-include],[data-home-exclude],[data-home-switch]");
+  if (!t) return;
+  if (t.dataset.brPath !== undefined) browseGo(t.dataset.brCat, t.dataset.brPath);
+  else if (t.dataset.homeInclude) backupHome("include", [t.dataset.homeInclude]);
+  else if (t.dataset.homeExclude) backupHome("exclude", [t.dataset.homeExclude]);
+  else backupHome(t.dataset.homeSwitch);
+});
+document.addEventListener("change", (ev) => {
+  if (ev.target.dataset?.brPick !== undefined)
+    document.getElementById("br-actions").classList.toggle("hidden", !document.querySelector("[data-br-pick]:checked"));
+});
 
 function backupDestTypeChanged() {
   const type = document.getElementById("bk-dest-type").value;
@@ -947,13 +1231,9 @@ async function backupSaveSchedule() {
       priority: document.getElementById("bk-sch-priority").value,
       install: true,
     },
-    "Backup schedule saved & LaunchAgent updated."
   );
-  if (res) {
-    appState.backup = res.backup;
-    renderBackupTab();
-    refreshAll();
-  }
+  if (res) appState.backup = res.backup;
+  return !!res;
 }
 
 async function backupLoadLog() {
@@ -964,7 +1244,7 @@ async function backupLoadLog() {
 async function backupSaveCategories() {
   const categories = {};
   document.querySelectorAll("[data-bk-cat]").forEach((el) => (categories[el.dataset.bkCat] = el.checked));
-  if (await backupPost("/api/backup/categories", { categories }, "Categories saved.")) loadBackupTab();
+  return !!(await backupPost("/api/backup/categories", { categories }));
 }
 
 async function backupSaveWorkspaces() {
@@ -975,25 +1255,27 @@ async function backupSaveWorkspaces() {
       roots,
       respect_gitignore: document.getElementById("bk-ws-gitignore").checked,
       ignore_file: document.getElementById("bk-ws-ignorefile").value.trim() || null,
-    },
-    "Workspace settings saved."
+    }
   );
-  if (res) loadBackupTab();
+  return !!res;
 }
 
 async function backupSavePhotos() {
-  const mode = document.getElementById("bk-photos").value;
-  if (await backupPost("/api/backup/photos", { mode }, "Photos library setting saved.")) loadBackupTab();
+  return !!(await backupPost("/api/backup/photos", { mode: document.getElementById("bk-photos").value }));
 }
 
 async function backupSaveExcludes() {
   const patterns = document.getElementById("bk-excludes").value.split("\n");
-  if (await backupPost("/api/backup/excludes", { patterns }, "Dependency excludes saved.")) loadBackupTab();
+  return !!(await backupPost("/api/backup/excludes", { patterns }));
 }
 
 async function backupResetExcludes() {
   if (!confirm("Reset the dependency excludes file to the built-in defaults?")) return;
-  if (await backupPost("/api/backup/excludes", { reset: true }, "Excludes reset to defaults.")) loadBackupTab();
+  const res = await backupPost("/api/backup/excludes", { reset: true }, "Excludes reset to defaults.");
+  if (!res) return;
+  document.getElementById("bk-excludes").value = res.excludes.join("\n");
+  if (settingsBaseline) settingsBaseline.excludes = settingsSnapshot().excludes;
+  updateSaveBar();
 }
 
 async function backupSetPassphrase() {
@@ -1056,9 +1338,10 @@ function renderSetupChecklist(setup) {
       <div class="muted small">${escapeHtml(s.detail || "")}</div></li>`)
     .join("");
   badge.className = `pill ${setup.complete ? "pill-success" : "pill-info"}`;
+  document.getElementById("bk-wizard").classList.toggle("hidden", !!setup.complete && !wizard.reopened);
   badge.textContent = setup.complete ? "COMPLETE" : `NEXT: ${String(setup.next_step || "").toUpperCase()}`;
   const card = document.getElementById("bk-wizard");
-  if (!setup.complete && !wizard.seeded) card.open = true;
+  if (!wizard.seeded) card.open = !setup.complete && !(appState.backup?.config.destinations || []).length;
 }
 
 function wizardSeed(data) {
@@ -1253,7 +1536,8 @@ document.addEventListener("click", (ev) => {
   const restore = ev.target.closest?.("[data-wz-restore]");
   if (restore) {
     document.getElementById("rs-source").value = restore.dataset.wzRestore;
-    document.getElementById("rs-source").scrollIntoView({ behavior: "smooth", block: "center" });
+    showPane("restore");
+    document.getElementById("rs-source").scrollIntoView({ behavior: scrollMotion(), block: "center" });
     return;
   }
   const step = ev.target.closest?.("#bk-stepper li");
@@ -1264,8 +1548,10 @@ function openBackupWizard() {
   document.querySelector('[data-tab="backup"]')?.click();
   const card = document.getElementById("bk-wizard");
   if (card) {
+    wizard.reopened = true;
+    card.classList.remove("hidden");
     card.open = true;
-    card.scrollIntoView({ behavior: "smooth" });
+    card.scrollIntoView({ behavior: scrollMotion() });
   }
 }
 

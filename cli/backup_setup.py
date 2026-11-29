@@ -54,7 +54,7 @@ def setup_checklist(cfg=None, state=None):
         cfg = cfg or bc.load_config()
     except bc.ConfigError as e:
         return {"complete": False, "error": str(e), "steps": [], "next_step": "Fix backup.toml: " + str(e)}
-    state = state if state is not None else bm.load_state()
+    state = state if state is not None else bm.display_state()[0]
     setup = state.get("setup", {})
     dstate = state.get("destinations", {})
     dests = cfg["destinations"]

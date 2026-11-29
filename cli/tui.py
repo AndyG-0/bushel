@@ -7,6 +7,7 @@ Provides 100% feature parity with the Unified CLI (`cli/main.py`) and Web/Deskto
 
 import os
 import sys
+import unicodedata
 import curses
 
 # Ensure local cli modules can be imported
@@ -60,19 +61,20 @@ import backup_manager as bm  # noqa: E402
 import backup_schedule as bs  # noqa: E402
 import backup_setup as bsu  # noqa: E402
 import backup_cli  # noqa: E402  (shared human summary printers)
+import doctor  # noqa: E402
 
 PLAYBOOKS_DIR = os.path.join(WORKSPACE_DIR, "playbooks")
 SCRIPTS_DIR = os.path.join(WORKSPACE_DIR, "scripts")
-VARS_FILE = os.path.join(WORKSPACE_DIR, "group_vars", "all.yml")
+VARS_FILE = None  # None: the user's settings (see user_settings)
 
 
 def get_current_schedule():
-    """Read current schedule and task toggles from group_vars/all.yml (see schedule_manager)."""
+    """Read current schedule and task toggles (see schedule_manager)."""
     return _sm.get_current_schedule(vars_file=VARS_FILE)
 
 
 def update_schedule_in_vars(hour=None, minute=None, cleanup_enabled=None, updates_enabled=None):
-    """Persist schedule time and task toggles in group_vars/all.yml (see schedule_manager)."""
+    """Persist schedule time and task toggles (see schedule_manager)."""
     return _sm.update_schedule_in_vars(hour, minute, cleanup_enabled, updates_enabled, vars_file=VARS_FILE)
 
 
@@ -85,6 +87,127 @@ def check_outdated_software():
 def get_default_upgrade_targets():
     """Return default selectable software upgrade categories (shared with CLI & GUI)."""
     return actions.get_upgrade_targets()
+
+
+def display_width(text):
+    """Terminal columns a string takes (emoji and CJK take two)."""
+    total = 0
+    for ch in text:
+        if unicodedata.combining(ch) or ch in "\u200d\ufe0f":
+            continue
+        total += 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+    return total
+
+
+def clip(text, width):
+    """text cut to a number of terminal columns, with … when something was cut."""
+    if display_width(text) <= width:
+        return text
+    out, used = "", 0
+    for ch in text:
+        w = display_width(ch)
+        if used + w > width - 1:
+            break
+        out, used = out + ch, used + w
+    return out + "…" if width > 0 else ""
+
+
+def pad(text, width):
+    text = clip(text, width)
+    return text + " " * (width - display_width(text))
+
+
+def flow(parts, width, sep="  "):
+    """Join parts into as few lines as fit, never splitting a part."""
+    lines = []
+    for part in parts:
+        if lines and display_width(lines[-1]) + len(sep) + display_width(part) <= width:
+            lines[-1] += sep + part
+        else:
+            lines.append(part)
+    return lines
+
+
+# (key, short label for the footer, explanation for the help screen). One table, so neither can go out of date.
+NAV = [("B", "Back", "Back to the main menu (also Esc)"), ("Q", "Quit", "Quit Bushel")]
+SCREEN_KEYS = {
+    "MAIN_MENU": [
+        ("0", "Overview", "Everything at a glance"), ("1-7", "Open", "Open a module (or ↑/↓ and Enter)"),
+        ("M", "Run Playbook", "Choose and run an Ansible playbook"), ("S", "Scheduler", "Daily automation"),
+        ("R", "Report", "Write and open the HTML report"), ("G", "GUI", "Open the web interface"),
+        ("Q", "Quit", "Quit Bushel")],
+    "OVERVIEW": [
+        ("↑/↓", "Scroll", "Scroll"), ("R", "Refresh", "Read everything again"),
+        ("M", "Run Playbook", "Choose and run an Ansible playbook"),
+        ("Y", "Sync Channel", "Update Bushel to the channel's version"),
+        ("1-7", "Open", "Open a module")] + NAV,
+    "STORAGE": [
+        ("Space", "Select", "Select or deselect the highlighted item"),
+        ("C", "Clean", "Delete what is selected (also Enter)"), ("D", "Dry-Run", "Show what would be deleted"),
+        ("A", "All/None", "Select everything or nothing"), ("Z", "Rescan", "Measure sizes again"),
+        ("R", "Report", "Write and open the HTML report")] + NAV,
+    "UPGRADES": [
+        ("Space", "Select", "Select or deselect the highlighted item"),
+        ("U", "Upgrade", "Upgrade what is selected (also Enter)"), ("D", "Dry-Run", "Show what would be upgraded"),
+        ("S", "Scan", "List outdated software"), ("A", "All/None", "Select everything or nothing")] + NAV,
+    "BLUEPRINT": [
+        ("Space", "Select", "Select or deselect the highlighted item"),
+        ("P", "Provision", "Install what is selected (also Enter)"), ("D", "Dry-Run", "Show what would change"),
+        ("F", "Full Setup", "Run the whole setup playbook"), ("1", "Core", "Run the core role now"),
+        ("2", "Shell", "Run the shell and fonts roles now"), ("3", "Languages", "Run the languages role now"),
+        ("4", "VS Code", "Run the VS Code role now"), ("5", "Podman", "Run the Podman role now"),
+        ("6", "Optional", "Install enabled optional packages now"), ("A", "All/None", "Select everything or nothing"),
+        ("R", "Refresh", "Check what is installed again")] + NAV,
+    "OPTIONAL": [
+        ("Space", "Enable", "Enable or disable the highlighted package"),
+        ("I", "Install", "Install enabled packages (also Enter)"), ("D", "Dry-Run", "Show what would be installed"),
+        ("A", "All/None", "Enable all listed packages or none"), ("/", "Filter", "Search"),
+        ("X", "Clear Filter", "Show everything"), ("R", "Refresh", "Check what is installed again")] + NAV,
+    "CHANNELS": [
+        ("1", "Stable", "Follow the stable channel"), ("2", "Test", "Follow the test channel"),
+        ("3", "Edge", "Follow the edge channel"), ("C", "Cycle", "Next channel"),
+        ("Y", "Sync", "Update Bushel to the channel's version"), ("P", "Sync+Setup", "Update, then run setup"),
+        ("D", "Dry-Run", "Show what a sync would do"), ("W", "Brew Auto", "Homebrew auto-update on/off"),
+        ("G", "Greedy", "Also upgrade apps that update themselves"), ("U", "Prune", "Delete old Homebrew downloads"),
+        ("I", "Interval", "How often Homebrew updates"), ("N", "Native Tap", "Sync the homebrew/autoupdate job"),
+        ("T", "Time", "Set the daily time (also S)"), ("A", "Auto-Pull", "Update Bushel daily"),
+        ("E", "Rerun", "Run setup after a daily update"), ("K", "Cleanup", "Daily cleanup on/off"),
+        ("V", "Updates", "Daily software updates on/off"), ("L", "Load", "Load or reload the daily job"),
+        ("X", "Unload", "Stop the daily job"), ("R", "Refresh", "Read everything again")] + NAV,
+    "LOGS": [
+        ("↑/↓", "Select", "Select a run"), ("V", "Full Log", "Show the whole log (also Enter)"),
+        ("M", "Run site.yml", "Run the full playbook"), ("D", "Dry-Run", "Full playbook, changing nothing"),
+        ("P", "Pull & Run", "Update Bushel, then run the full playbook"),
+        ("W", "Other Playbook", "Choose a playbook to run"), ("R", "Refresh", "Read everything again")] + NAV,
+    "BACKUP": [
+        ("N", "Back Up Now", "Back up to every enabled destination"),
+        ("D", "Dry-Run", "Show what would be copied"),
+        ("Y", "Doctor", "Test whether a restore would work"),
+        ("V", "Verify", "Compare the backup with this Mac"),
+        ("A", "Audit", "What a move to a new Mac would miss"),
+        ("O", "Restore", "Restore, or preview a restore"), ("K", "List", "Backups at each destination"),
+        ("L", "Log", "Log of scheduled backups"),
+        ("M", "Decide", "Include or exclude large items in your home folder"),
+        ("Space", "Category", "Turn the highlighted category on or off"),
+        ("+", "Add Dest", "Add a destination"), ("X", "Remove", "Remove a destination"),
+        ("E", "On/Off", "Enable or disable a destination"), ("F", "Profile", "Full or essentials"),
+        ("T", "Test", "Test destinations"), ("S", "Schedule", "When backups run"),
+        ("W", "Workspaces", "Project folders and .gitignore"), ("H", "Photos", "How Photos libraries are handled"),
+        ("I", "Excludes", "Edit the exclude list"), ("P", "Passphrase", "Set the secrets passphrase"),
+        ("U", "Setup", "Guided setup"), ("C", "Config", "Edit the config file"),
+        ("R", "Refresh", "Read everything again")] + NAV,
+}
+SCREEN_TIPS = {
+    "MAIN_MENU": "↑/↓ and Enter, or a number, to open a module. ? lists every key.",
+    "OVERVIEW": "Status at a glance.",
+    "STORAGE": "Select what to clean. Dry-Run shows what would be deleted.",
+    "UPGRADES": "Select what to upgrade. Scan lists outdated software.",
+    "BLUEPRINT": "1-6 run a role right away; Dry-Run shows changes first.",
+    "OPTIONAL": "Enable packages, then Install.",
+    "CHANNELS": "Changes here take effect at once.",
+    "LOGS": "Select a run to see its log.",
+    "BACKUP": "Doctor tests whether a restore would work. ? explains every key.",
+}
 
 
 class MacSuiteTUI:
@@ -117,7 +240,7 @@ class MacSuiteTUI:
         {
             "key": "3",
             "screen": "BLUEPRINT",
-            "title": "🛠️ Core Blueprint Setup & Provisioning",
+            "title": "🔧 Core Blueprint Setup & Provisioning",
             "desc": "Inspect & provision brand-new MacBook core roles: Shell, Fonts, Languages, VS Code, Podman.",
             "badge": "Oh My Zsh • Powerlevel10k • 10+ Languages • Podman • VS Code",
         },
@@ -184,7 +307,8 @@ class MacSuiteTUI:
         self.backup_cursor = 0
 
         # Status line message
-        self.status_msg = "Use [↑/↓] or [1-7] to select, [0] Overview, [Enter] to open module, [M] Run Playbook, [Q] Quit."
+        self.status_msg = SCREEN_TIPS[self.SCREEN_MAIN]
+        self.scroll = {}
         self.init_colors()
 
     def init_colors(self):
@@ -232,16 +356,91 @@ class MacSuiteTUI:
 
     def _safe_addstr(self, y, x, text, attr=0):
         height, width = self._get_dimensions()
-        if y < 0 or y >= height or x < 0 or x >= width:
+        if y < 0 or y >= height or x < 0 or width - x - 1 <= 0:
             return
-        max_len = width - x - 1
-        if max_len <= 0:
-            return
-        clipped = str(text)[:max_len]
         try:
-            self.stdscr.addstr(y, x, clipped, attr)
+            self.stdscr.addstr(y, x, clip(str(text), width - x - 1), attr)
         except Exception:
             pass
+
+    def _rule(self, y, label):
+        """A section heading with a line across the window."""
+        width = self._get_dimensions()[1]
+        head = clip(f"── {label} ", width - 8)
+        self._safe_addstr(y, 4, head + "─" * (width - 8 - display_width(head)), self._color_pair(1))
+
+    def _begin(self, title):
+        """Clear, draw the title and the footer. Returns (first content row, row after the last one, width)."""
+        self.stdscr.clear()
+        height, width = self._get_dimensions()
+        title = clip(title.strip(), width - 8)
+        self._safe_addstr(0, max(2, (width - display_width(title)) // 2), title, self._color_pair(1) | curses.A_BOLD)
+        keys = [f"[{k}] {short}" for k, short, _ in SCREEN_KEYS[self.drawing]] + ["[?] Help"]
+        lines = flow(keys, width - 8)
+        top = height - 2 - len(lines)
+        self._rule(top, "Keys")
+        for i, line in enumerate(lines):
+            self._safe_addstr(top + 1 + i, 4, line, curses.A_BOLD)
+        self._safe_addstr(height - 1, 4, f"💡 {self.status_msg}", self._color_pair(3))
+        return 2, top, width
+
+    def _draw_rows(self, rows, top, bottom, focus=None, name=None):
+        """Draw rows, each a list of (x, text, attr), scrolled so that row `focus` is visible.
+
+        Without a focus the arrow keys scroll (see main_loop). Says so when rows are hidden above or below.
+        """
+        room = max(1, bottom - top)
+        name = name or self.drawing
+        first = self.scroll.get(name, 0)
+        if focus is not None:
+            first = min(first, focus) if focus < first + room else focus - room + 1
+        first = max(0, min(first, len(rows) - room))
+        self.scroll[name] = first
+        for i, row in enumerate(rows[first:first + room]):
+            for x, text, attr in row:
+                self._safe_addstr(top + i, x, text, attr)
+        right = self._get_dimensions()[1] - 3
+        if first:
+            self._safe_addstr(top, right, "↑", self._color_pair(3) | curses.A_BOLD)
+        if first + room < len(rows):
+            self._safe_addstr(bottom - 1, right, "↓", self._color_pair(3) | curses.A_BOLD)
+
+    def _bar(self, y, x, percent, columns):
+        filled = max(0, min(columns, int(percent / 100.0 * columns)))
+        color = self._color_pair(5 if percent >= 90 else 3)
+        return [(x, "[", 0), (x + 1, "█" * filled, color | curses.A_BOLD),
+                (x + 1 + filled, "░" * (columns - filled), curses.A_DIM), (x + 1 + columns, "]", 0)]
+
+    def show_help(self):
+        """Every key of the current screen, with what it does."""
+        offset = 0
+        while True:
+            self.stdscr.clear()
+            height, width = self._get_dimensions()
+            self._safe_addstr(0, 4, "Keys on this screen", self._color_pair(1) | curses.A_BOLD)
+            keys = SCREEN_KEYS[self.current_screen]
+            room = height - 4
+            offset = max(0, min(offset, len(keys) - room))
+            for i, (k, short, text) in enumerate(keys[offset:offset + room]):
+                self._safe_addstr(2 + i, 4, f"[{k}]", self._color_pair(3) | curses.A_BOLD)
+                self._safe_addstr(2 + i, 13, pad(short, 15), curses.A_BOLD)
+                self._safe_addstr(2 + i, 29, text)
+            more = "↑/↓ to scroll, " if len(keys) > room else ""
+            self._safe_addstr(height - 1, 4, f"{more}any other key to close", self._color_pair(3))
+            self.stdscr.refresh()
+            key = self.stdscr.getch()
+            if key == curses.KEY_DOWN:
+                offset += 1
+            elif key == curses.KEY_UP:
+                offset -= 1
+            elif key != curses.KEY_RESIZE:
+                return
+
+    @property
+    def drawing(self):
+        return self._drawing or self.current_screen
+
+    _drawing = None
 
     def ensure_catalog_loaded(self, force=False):
         if self.catalog_summary is None or force:
@@ -285,125 +484,49 @@ class MacSuiteTUI:
     # Screen 1: MAIN MENU (with full `bushel status` summary)
     # ==========================================================================
     def draw_main_menu(self):
-        self.stdscr.clear()
-        height, width = self._get_dimensions()
-
-        # 1. Header Banner
-        header = " 🍎 Bushel — macOS Blueprint Setup, Maintenance, Channels & Disk Suite "
-        self._safe_addstr(1, max(2, (width - len(header)) // 2), header, self._color_pair(1) | curses.A_BOLD)
-
-        # 2. System Status Box (Disk gauge + Daily Schedule + CLI Status Summary)
+        self._drawing = self.SCREEN_MAIN
+        top, bottom, width = self._begin("🍎 Bushel — setup, maintenance, backup and restore for macOS")
         disk = self.disk_stats
-        gauge_y = 3
-        meter_width = min(36, max(18, width - 52))
-        filled = int((disk["percent_used"] / 100.0) * meter_width)
-        bar = "█" * filled + "░" * (meter_width - filled)
-
-        env_mode = "GLOBAL" if get_bushel_env() == "global" else "LOCAL"
         last_run = get_last_run_status()
-        lr_badge = (
-            "✅ PASS"
-            if last_run.get("success") is True
-            else ("❌ FAIL" if last_run.get("success") is False else "⚪ NEVER RUN")
-        )
-        lr_pb = last_run.get("playbook") or "N/A"
-        ch_settings = get_channel_settings()
-        brew_st = self.brew_settings or get_brew_autoupdate_settings()
-
-        stat_line = (
-            f"Disk: {disk['used']} / {disk['total']} ({disk['percent_used']}% used, {disk['free']} free)  "
-            f"│ Mode: {env_mode} │ Channel: {ch_settings['channel'].upper()} │ Last Run: {lr_badge} ({lr_pb})"
-        )
-        self._safe_addstr(gauge_y, 4, stat_line, curses.A_BOLD)
-
-        self._safe_addstr(gauge_y + 1, 4, "[")
-        self._safe_addstr(gauge_y + 1, 5, bar[:filled], self._color_pair(3) | curses.A_BOLD)
-        self._safe_addstr(gauge_y + 1, 5 + filled, bar[filled:], curses.A_DIM)
-        self._safe_addstr(gauge_y + 1, 5 + meter_width, "]")
-
+        lr_badge = {True: "✅ PASS", False: "❌ FAIL"}.get(last_run.get("success"), "⚪ NEVER RUN")
+        ch = get_channel_settings()
+        brew = self.brew_settings or get_brew_autoupdate_settings()
         sched_h, sched_m, sched_clean, sched_upd = get_current_schedule()
         loaded = is_launchagent_loaded()
-        tasks_summary = []
-        if ch_settings.get("auto_pull"):
-            tasks_summary.append("Pull")
-        if ch_settings.get("rerun_playbook"):
-            tasks_summary.append("Rerun")
-        if sched_clean:
-            tasks_summary.append("Clean")
-        if sched_upd:
-            tasks_summary.append("Update")
-        tasks_str = "+".join(tasks_summary) if tasks_summary else "None"
-        sched_status = (
-            f"⏰ Daily: {format_schedule_time(sched_h, sched_m)} [{tasks_str}]"
-            if loaded
-            else "⏰ Daily Automation: Inactive"
-        )
-        sched_color = self._color_pair(2) if loaded else self._color_pair(5)
-        brew_badge = f"🍺 Brew Auto-Update: {'ON' if brew_st.get('enabled') else 'OFF'}"
-
-        self._safe_addstr(
-            gauge_y + 1,
-            5 + meter_width + 3,
-            f"[{sched_status}]  [{brew_badge}]",
-            sched_color | curses.A_BOLD,
-        )
-
-        # 3. Main Menu Items Section
-        menu_y = gauge_y + 3
-        self._safe_addstr(
-            menu_y,
-            4,
-            "── Modules (100% CLI & GUI Feature Parity) ─────────────────────────────────────────────────────",
-            self._color_pair(1),
-        )
-
-        curr_y = menu_y + 1
-        avail_rows = height - curr_y - 4
-        compact_mode = avail_rows < len(self.MAIN_MENU_ITEMS) * 3
-
-        for idx, item in enumerate(self.MAIN_MENU_ITEMS):
-            if curr_y >= height - 4:
-                break
-            is_selected = idx == self.menu_cursor
-            prefix = f" [{item['key']}] "
-            title_line = f"{prefix} {item['title']:<58}"
-
-            if is_selected:
-                self._safe_addstr(curr_y, 4, f" > {title_line}", self._color_pair(4) | curses.A_BOLD)
+        tasks = [t for t, on in (("Pull", ch.get("auto_pull")), ("Rerun", ch.get("rerun_playbook")),
+                                 ("Clean", sched_clean), ("Update", sched_upd)) if on]
+        facts = [
+            f"Disk: {disk['used']} / {disk['total']} ({disk['percent_used']}% used, {disk['free']} free)",
+            f"Mode: {'GLOBAL' if get_bushel_env() == 'global' else 'LOCAL'}",
+            f"Channel: {ch['channel'].upper()}",
+            f"Last run: {lr_badge} ({last_run.get('playbook') or 'N/A'})",
+            f"Daily: {format_schedule_time(sched_h, sched_m)} [{'+'.join(tasks) or 'None'}]" if loaded
+            else "Daily automation: off",
+            f"Brew auto-update: {'ON' if brew.get('enabled') else 'OFF'}",
+        ]
+        y = top
+        for line in flow(facts, width - 8, " │ "):
+            self._safe_addstr(y, 4, line, curses.A_BOLD)
+            y += 1
+        for seg in self._bar(y, 4, disk["percent_used"], min(50, width - 12)):
+            self._safe_addstr(y, *seg)
+        y += 1
+        self._rule(y, "Modules")
+        y += 1
+        items = self.MAIN_MENU_ITEMS
+        each = 3 if bottom - y >= 3 * len(items) else 2 if bottom - y >= 2 * len(items) else 1
+        rows = []
+        for idx, item in enumerate(items):
+            line = f" [{item['key']}] {item['title']}"
+            if idx == self.menu_cursor:
+                rows.append([(4, pad(" >" + line, min(64, width - 9)), self._color_pair(4) | curses.A_BOLD)])
             else:
-                self._safe_addstr(curr_y, 4, f"   {prefix}", self._color_pair(3) | curses.A_BOLD)
-                self._safe_addstr(curr_y, 4 + len(prefix) + 3, item["title"], curses.A_BOLD)
-
-            if not compact_mode:
-                desc_line = f"      {item['desc']}"
-                self._safe_addstr(
-                    curr_y + 1,
-                    4,
-                    desc_line,
-                    curses.A_DIM if not is_selected else self._color_pair(3),
-                )
-                badge_line = f"      🏷️  {item['badge']}"
-                self._safe_addstr(curr_y + 2, 4, badge_line, self._color_pair(6))
-                curr_y += 3
-            else:
-                curr_y += 2
-
-        # 4. Global Actions / Shortcuts
-        actions_y = height - 4
-        self._safe_addstr(
-            actions_y,
-            4,
-            "── Quick Actions & Global Shortcuts ────────────────────────────────────────────────────────────",
-            self._color_pair(1),
-        )
-        hk_str = (
-            "[0/O] Overview  [1-7] Open Module  [M] Run Playbook  [S] Scheduler  "
-            "[R] HTML Report  [G] Launch GUI  [Q] Quit"
-        )
-        self._safe_addstr(actions_y + 1, 4, hk_str, curses.A_BOLD)
-
-        # 5. Status Line
-        self._safe_addstr(height - 1, 4, f"💡 {self.status_msg}", self._color_pair(3))
+                rows.append([(6, line, curses.A_BOLD)])
+            if each > 1:
+                rows.append([(11, item["desc"], self._color_pair(3) if idx == self.menu_cursor else curses.A_DIM)])
+            if each > 2:
+                rows.append([(11, item["badge"], self._color_pair(6))])
+        self._draw_rows(rows, y, bottom, focus=self.menu_cursor * each)
         self.stdscr.refresh()
 
     # ==========================================================================
@@ -415,12 +538,9 @@ class MacSuiteTUI:
         return self.overview_status
 
     def draw_overview_screen(self):
-        self.stdscr.clear()
-        height, width = self._get_dimensions()
+        self._drawing = self.SCREEN_OVERVIEW
         st = self.ensure_overview_loaded()
-
-        header = " 📊 Bushel Overview (bushel status / GUI Overview) "
-        self._safe_addstr(1, max(2, (width - len(header)) // 2), header, self._color_pair(1) | curses.A_BOLD)
+        top, bottom, width = self._begin("📊 Overview (bushel status)")
 
         lr = st["last_run"]
         ch = st["channel"]
@@ -483,45 +603,20 @@ class MacSuiteTUI:
         if bk is not None:
             cards.append(("Backup", *self._backup_kpi(bk)))
 
-        y = 3
-        env_label = "GLOBAL INSTALL" if st.get("environment") == "global" else "LOCAL DEV / ISOLATED TEST"
-        self._safe_addstr(y, 4, f"Mode: {env_label}  ({st.get('workspace_dir')})", curses.A_DIM)
-        y += 2
+        env_label = "GLOBAL INSTALL" if st.get("environment") == "global" else "LOCAL CHECKOUT"
+        self._safe_addstr(top, 4, f"Mode: {env_label}  ({st.get('workspace_dir')})", curses.A_DIM)
+        gap = bottom - top - 2 >= 3 * len(cards) + 2
+        rows = []
         for title, value, sub, color in cards:
-            if y >= height - 6:
-                break
-            self._safe_addstr(y, 4, f"{title:<20}", curses.A_BOLD)
-            self._safe_addstr(y, 26, value, color | curses.A_BOLD)
+            rows.append([(4, f"{title:<20}", curses.A_BOLD), (26, value, color | curses.A_BOLD)])
             if sub:
-                self._safe_addstr(y + 1, 26, sub, curses.A_DIM)
-            y += 3 if sub else 2
-
-        # Disk usage bar
-        if y < height - 4:
-            meter_width = min(50, max(20, width - 40))
-            filled = int((dk["percent_used"] / 100.0) * meter_width)
-            self._safe_addstr(y, 4, f"{'Disk Capacity':<20}", curses.A_BOLD)
-            self._safe_addstr(y, 26, "[")
-            bar_color = self._color_pair(5) if dk["percent_used"] >= 90 else self._color_pair(3)
-            self._safe_addstr(y, 27, "█" * filled, bar_color | curses.A_BOLD)
-            self._safe_addstr(y, 27 + filled, "░" * (meter_width - filled), curses.A_DIM)
-            self._safe_addstr(y, 27 + meter_width, f"] {dk['percent_used']}%")
-            self._safe_addstr(y + 1, 26, f"{dk['used']} used / {dk['free']} free of {dk['total']}", curses.A_DIM)
-
-        actions_y = height - 4
-        self._safe_addstr(
-            actions_y,
-            4,
-            "── Overview Actions ────────────────────────────────────────────────────────────────────────────",
-            self._color_pair(1),
-        )
-        self._safe_addstr(
-            actions_y + 1,
-            4,
-            "[R] Refresh  [M] Run Playbook  [Y] Sync Channel  [1-7] Open Module  [B] Back  [Q] Quit",
-            curses.A_BOLD,
-        )
-        self._safe_addstr(height - 1, 4, f"💡 {self.status_msg}", self._color_pair(3))
+                rows.append([(26, sub, curses.A_DIM)])
+            if gap:
+                rows.append([])
+        rows.append([(4, f"{'Disk Capacity':<20}", curses.A_BOLD)]
+                    + self._bar(0, 26, dk["percent_used"], min(50, width - 40)))
+        rows.append([(26, f"{dk['percent_used']}%: {dk['used']} used / {dk['free']} free of {dk['total']}", curses.A_DIM)])
+        self._draw_rows(rows, top + 2, bottom)
         self.stdscr.refresh()
 
     def handle_overview_key(self, key):
@@ -554,490 +649,167 @@ class MacSuiteTUI:
     # Screen 2: STORAGE / DISK CLEANUP SCREEN (`bushel cleanup`)
     # ==========================================================================
     def draw_storage_screen(self):
-        self.stdscr.clear()
-        height, width = self._get_dimensions()
-
-        header = " 🧹 macOS Storage & Safe Disk Reclamation (bushel cleanup) "
-        self._safe_addstr(1, max(2, (width - len(header)) // 2), header, self._color_pair(1) | curses.A_BOLD)
-
+        self._drawing = self.SCREEN_STORAGE
+        top, bottom, width = self._begin("🧹 Storage & Safe Disk Reclamation (bushel cleanup)")
         disk = self.disk_stats
-        gauge_y = 3
-        meter_width = min(50, max(20, width - 35))
-        filled = int((disk["percent_used"] / 100.0) * meter_width)
-        bar = "█" * filled + "░" * (meter_width - filled)
-
-        stat_line = f"Disk: {disk['used']} used / {disk['free']} free of {disk['total']} ({disk['percent_used']}%)"
-        self._safe_addstr(gauge_y, 4, stat_line, curses.A_BOLD)
-
-        self._safe_addstr(gauge_y + 1, 4, "[")
-        self._safe_addstr(gauge_y + 1, 5, bar[:filled], self._color_pair(3) | curses.A_BOLD)
-        self._safe_addstr(gauge_y + 1, 5 + filled, bar[filled:], curses.A_DIM)
-        self._safe_addstr(gauge_y + 1, 5 + meter_width, "]")
-
-        selected_size = sum(c.get("size_bytes", 0) for c in self.storage_categories if c["selected"])
-        reclaim_str = f"Selected to Clean: {format_bytes(selected_size)}"
-
-        self._safe_addstr(gauge_y + 3, 4, "── Reclaimable Categories & Clean Targets ─────── ", self._color_pair(1))
-        self._safe_addstr(gauge_y + 3, 52, f"[{reclaim_str}]", self._color_pair(2) | curses.A_BOLD)
-
-        start_y = gauge_y + 5
+        self._safe_addstr(top, 4, f"Disk: {disk['used']} used / {disk['free']} free of {disk['total']} "
+                          f"({disk['percent_used']}%)", curses.A_BOLD)
+        for seg in self._bar(top + 1, 4, disk["percent_used"], min(50, width - 12)):
+            self._safe_addstr(top + 1, *seg)
+        selected = sum(c.get("size_bytes", 0) for c in self.storage_categories if c["selected"])
+        self._rule(top + 2, f"Selected to clean: {format_bytes(selected)}")
+        name_w = max(20, min(55, width - 26))
+        rows = []
         for i, cat in enumerate(self.storage_categories):
-            y = start_y + i
-            if y >= height - 5:
-                break
-
-            checkbox = "[✓]" if cat["selected"] else "[ ]"
-            line = f" {checkbox} {cat['name']:<55} {cat['size_human']:>10} "
-
-            if i == self.storage_cursor:
-                self._safe_addstr(y, 4, line, self._color_pair(4) | curses.A_BOLD)
-            else:
-                color = self._color_pair(2) if cat["selected"] else curses.A_DIM
-                self._safe_addstr(y, 4, f" {checkbox} ", color | curses.A_BOLD)
-                self._safe_addstr(y, 9, f"{cat['name']:<55}", curses.A_NORMAL)
-                self._safe_addstr(y, 65, f"{cat['size_human']:>10}", self._color_pair(3) | curses.A_BOLD)
-
-        actions_y = height - 4
-        self._safe_addstr(
-            actions_y,
-            4,
-            "── Actions ─────────────────────────────────────────────────────────────────────────────────────",
-            self._color_pair(1),
-        )
-        hk_str = "[C/Enter] Clean Selected  [D] Dry-Run  [A] Toggle All  [Z] Rescan Sizes  [R] HTML Report  [B] Back  [Q] Quit"
-        self._safe_addstr(actions_y + 1, 4, hk_str, curses.A_BOLD)
-
-        self._safe_addstr(height - 1, 4, f"💡 {self.status_msg}", self._color_pair(3))
+            line = f" {'[✓]' if cat['selected'] else '[ ]'} {pad(cat['name'], name_w)} {cat['size_human']:>10} "
+            attr = self._color_pair(4) | curses.A_BOLD if i == self.storage_cursor else (
+                self._color_pair(2) if cat["selected"] else curses.A_NORMAL)
+            rows.append([(4, line, attr)])
+        self._draw_rows(rows, top + 3, bottom, focus=self.storage_cursor)
         self.stdscr.refresh()
 
     # ==========================================================================
     # Screen 3: UPGRADE & SOFTWARE MAINTENANCE SCREEN (`bushel update`)
     # ==========================================================================
     def draw_upgrade_screen(self):
-        self.stdscr.clear()
-        height, width = self._get_dimensions()
-
-        header = " 🔄 macOS Software & Package Upgrade Center (bushel update) "
-        self._safe_addstr(1, max(2, (width - len(header)) // 2), header, self._color_pair(1) | curses.A_BOLD)
-
-        sched_h, sched_m, sched_clean, sched_upd = get_current_schedule()
-        loaded = is_launchagent_loaded()
-        sched_text = (
-            f"⏰ Daily Automation: {format_schedule_time(sched_h, sched_m)}"
-            if (loaded and sched_upd)
-            else "⏰ Daily Updates: Disabled / Off"
-        )
-        sched_color = self._color_pair(2) if (loaded and sched_upd) else self._color_pair(5)
-
-        banner_y = 3
-        self._safe_addstr(
-            banner_y,
-            4,
-            "Ecosystems: Homebrew • App Store • Microsoft MAU • pipx • uv • npm/pnpm • gh • macOS",
-            curses.A_BOLD,
-        )
-        self._safe_addstr(banner_y + 1, 4, f"[{sched_text}]", sched_color | curses.A_BOLD)
-
-        selected_count = sum(1 for t in self.upgrade_targets if t["selected"])
-        total_count = len(self.upgrade_targets)
-        count_str = f"Selected: {selected_count} of {total_count} targets"
-
-        self._safe_addstr(banner_y + 3, 4, "── Software Upgrade Targets ───────────────────── ", self._color_pair(1))
-        self._safe_addstr(banner_y + 3, 52, f"[{count_str}]", self._color_pair(2) | curses.A_BOLD)
-
-        start_y = banner_y + 5
+        self._drawing = self.SCREEN_UPGRADES
+        top, bottom, width = self._begin("🔄 Software & Package Upgrades (bushel update)")
+        sched_h, sched_m, _, sched_upd = get_current_schedule()
+        on = is_launchagent_loaded() and sched_upd
+        self._safe_addstr(top, 4, f"Daily updates: {format_schedule_time(sched_h, sched_m) if on else 'off'}",
+                          self._color_pair(2 if on else 5) | curses.A_BOLD)
+        chosen = sum(1 for t in self.upgrade_targets if t["selected"])
+        self._rule(top + 2, f"Selected: {chosen} of {len(self.upgrade_targets)}")
+        name_w = max(24, min(48, width // 2 - 8))
+        rows = []
         for i, target in enumerate(self.upgrade_targets):
-            y = start_y + i
-            if y >= height - 5:
-                break
-
-            checkbox = "[✓]" if target["selected"] else "[ ]"
-            desc_width = max(10, width - 62)
-            line = f" {checkbox} {target['name']:<48} {target['desc'][:desc_width]} "
-
-            if i == self.upgrade_cursor:
-                self._safe_addstr(y, 4, line, self._color_pair(4) | curses.A_BOLD)
-            else:
-                color = self._color_pair(2) if target["selected"] else curses.A_DIM
-                self._safe_addstr(y, 4, f" {checkbox} ", color | curses.A_BOLD)
-                self._safe_addstr(y, 9, f"{target['name']:<48}", curses.A_NORMAL)
-                self._safe_addstr(y, 58, target["desc"][:desc_width], curses.A_DIM)
-
-        actions_y = height - 4
-        self._safe_addstr(
-            actions_y,
-            4,
-            "── Actions ─────────────────────────────────────────────────────────────────────────────────────",
-            self._color_pair(1),
-        )
-        hk_str = (
-            "[U/Enter] Upgrade Selected  [D] Dry-Run  [S] Scan Outdated  "
-            "[A] Toggle All  [B] Back  [Q] Quit"
-        )
-        self._safe_addstr(actions_y + 1, 4, hk_str, curses.A_BOLD)
-
-        self._safe_addstr(height - 1, 4, f"💡 {self.status_msg}", self._color_pair(3))
+            line = f" {'[✓]' if target['selected'] else '[ ]'} {pad(target['name'], name_w)} {target['desc']} "
+            attr = self._color_pair(4) | curses.A_BOLD if i == self.upgrade_cursor else (
+                self._color_pair(2) if target["selected"] else curses.A_NORMAL)
+            rows.append([(4, clip(line, width - 8), attr)])
+        self._draw_rows(rows, top + 3, bottom, focus=self.upgrade_cursor)
         self.stdscr.refresh()
 
     # ==========================================================================
     # Screen 4: CORE BLUEPRINT SETUP SCREEN (`bushel setup`)
     # ==========================================================================
     def draw_blueprint_screen(self):
-        self.stdscr.clear()
-        height, width = self._get_dimensions()
+        self._drawing = self.SCREEN_BLUEPRINT
         cat = self.ensure_catalog_loaded()
-        core_items = cat.get("core", [])
-        vscode_exts = cat.get("vscode_extensions", [])
-
-        header = " 🛠️  Core Blueprint Setup & Provisioning (bushel setup) "
-        self._safe_addstr(1, max(2, (width - len(header)) // 2), header, self._color_pair(1) | curses.A_BOLD)
-
-        ext_inst = sum(1 for e in vscode_exts if e.get("installed"))
-        summary_line = (
-            f"Core Blueprint: {cat['core_installed_count']} / {cat['core_total_count']} installed  │  "
-            f"VS Code Extensions: {ext_inst} / {len(vscode_exts)} installed"
-        )
-        self._safe_addstr(3, 4, summary_line, self._color_pair(2) | curses.A_BOLD)
-        self._safe_addstr(
-            4,
-            4,
-            "Quick Role Presets: [1] --core  [2] --shell  [3] --languages  [4] --vscode  [5] --podman  [6] --optional  [F] All",
-            self._color_pair(6),
-        )
-
-        selected_count = sum(1 for it in core_items if self.blueprint_selections.get(it["id"], True))
-        self._safe_addstr(
-            6,
-            4,
-            f"── Core Blueprint Components (Selected: {selected_count}/{len(core_items)}) ─────────────────────────",
-            self._color_pair(1),
-        )
-
-        start_y = 7
-        max_rows = max(5, height - start_y - 5)
-        if self.blueprint_cursor < self.blueprint_scroll:
-            self.blueprint_scroll = self.blueprint_cursor
-        elif self.blueprint_cursor >= self.blueprint_scroll + max_rows:
-            self.blueprint_scroll = self.blueprint_cursor - max_rows + 1
-
-        visible_items = core_items[self.blueprint_scroll : self.blueprint_scroll + max_rows]
-        for idx, item in enumerate(visible_items):
-            real_idx = self.blueprint_scroll + idx
-            y = start_y + idx
+        top, bottom, width = self._begin("🔧 Core Blueprint Setup (bushel setup)")
+        items = cat.get("core", [])
+        exts = cat.get("vscode_extensions", [])
+        self._safe_addstr(top, 4, f"Core: {cat['core_installed_count']} / {cat['core_total_count']} installed  │  "
+                          f"VS Code extensions: {sum(1 for e in exts if e.get('installed'))} / {len(exts)} installed",
+                          self._color_pair(2) | curses.A_BOLD)
+        chosen = sum(1 for it in items if self.blueprint_selections.get(it["id"], True))
+        self._rule(top + 1, f"Selected: {chosen} of {len(items)}")
+        name_w = max(24, min(44, width - 56))
+        rows = []
+        for i, item in enumerate(items):
             sel = self.blueprint_selections.get(item["id"], True)
-            checkbox = "[✓]" if sel else "[ ]"
-            inst_badge = "✅ Installed" if item.get("installed") else "⚪ Missing  "
-            tags_str = ",".join(item.get("tags", []))
-            line = f" {checkbox} {inst_badge} │ {item['name']:<44} │ {item['category']:<22} [{tags_str}] "
-
-            if real_idx == self.blueprint_cursor:
-                self._safe_addstr(y, 4, line, self._color_pair(4) | curses.A_BOLD)
-            else:
-                cb_color = self._color_pair(2) if sel else curses.A_DIM
-                inst_color = self._color_pair(2) if item.get("installed") else self._color_pair(3)
-                self._safe_addstr(y, 4, f" {checkbox} ", cb_color | curses.A_BOLD)
-                self._safe_addstr(y, 9, inst_badge, inst_color)
-                self._safe_addstr(y, 22, f"│ {item['name']:<44} │ {item['category']:<22}", curses.A_NORMAL)
-                self._safe_addstr(y, 93, f"[{tags_str}]", self._color_pair(6))
-
-        actions_y = height - 4
-        self._safe_addstr(
-            actions_y,
-            4,
-            "── Actions ─────────────────────────────────────────────────────────────────────────────────────",
-            self._color_pair(1),
-        )
-        hk_str = (
-            "[P/Enter] Provision Selected  [D] Dry-Run  [F] Full Setup  "
-            "[1-7] Role Preset  [A] Toggle All  [R] Refresh  [B] Back"
-        )
-        self._safe_addstr(actions_y + 1, 4, hk_str, curses.A_BOLD)
-        self._safe_addstr(height - 1, 4, f"💡 {self.status_msg}", self._color_pair(3))
+            badge = "✅ Installed" if item.get("installed") else "⚪ Missing  "
+            line = (f" {'[✓]' if sel else '[ ]'} {badge} │ {pad(item['name'], name_w)} │ {pad(item['category'], 22)} "
+                    f"[{','.join(item.get('tags', []))}] ")
+            attr = self._color_pair(4) | curses.A_BOLD if i == self.blueprint_cursor else (
+                self._color_pair(2) if item.get("installed") else self._color_pair(3))
+            rows.append([(4, clip(line, width - 8), attr)])
+        self._draw_rows(rows, top + 2, bottom, focus=self.blueprint_cursor)
         self.stdscr.refresh()
 
     # ==========================================================================
     # Screen 5: OPTIONAL SOFTWARE CATALOG SCREEN (`bushel optional`)
     # ==========================================================================
     def draw_optional_screen(self):
-        self.stdscr.clear()
-        height, width = self._get_dimensions()
+        self._drawing = self.SCREEN_OPTIONAL
         cat = self.ensure_catalog_loaded()
-        filtered_items = self.get_filtered_optional_items()
-
-        header = " 🧩 Optional Software Catalog (bushel optional) "
-        self._safe_addstr(1, max(2, (width - len(header)) // 2), header, self._color_pair(1) | curses.A_BOLD)
-
-        filter_badge = f" │ Filter: '{self.optional_filter}' ([X] Clear)" if self.optional_filter else " │ [/] Filter"
-        summary_line = (
-            f"Optional Apps: {cat['optional_installed_count']} installed, "
-            f"{cat['optional_enabled_count']} enabled (of {cat['optional_total_count']} available){filter_badge}"
-        )
-        self._safe_addstr(3, 4, summary_line, self._color_pair(2) | curses.A_BOLD)
-        self._safe_addstr(
-            4,
-            4,
-            "── Package ID & Enable State ─────────────────────── Status ─────── Category & Description ─────",
-            self._color_pair(1),
-        )
-
-        start_y = 5
-        max_rows = max(5, height - start_y - 5)
-        if filtered_items:
-            self.optional_cursor = min(self.optional_cursor, len(filtered_items) - 1)
-        else:
-            self.optional_cursor = 0
-
-        if self.optional_cursor < self.optional_scroll:
-            self.optional_scroll = self.optional_cursor
-        elif self.optional_cursor >= self.optional_scroll + max_rows:
-            self.optional_scroll = self.optional_cursor - max_rows + 1
-
-        visible_items = filtered_items[self.optional_scroll : self.optional_scroll + max_rows]
-        if not visible_items:
-            self._safe_addstr(start_y + 1, 6, "No optional packages match the current filter.", self._color_pair(3))
-
-        for idx, item in enumerate(visible_items):
-            real_idx = self.optional_scroll + idx
-            y = start_y + idx
-            en_str = "[✓ Enabled] " if item.get("enabled") else "[  Disabled]"
-            inst_str = "✅ Installed" if item.get("installed") else "⚪ Not Inst "
-            line = (
-                f" {en_str} {item['id']:<22} │ {inst_str} │ "
-                f"{item['name']:<24} ({item['category']}) - {item.get('description', '')}"
-            )
-
-            if real_idx == self.optional_cursor:
-                self._safe_addstr(y, 4, line, self._color_pair(4) | curses.A_BOLD)
-            else:
-                en_color = self._color_pair(2) if item.get("enabled") else curses.A_DIM
-                inst_color = self._color_pair(2) if item.get("installed") else self._color_pair(3)
-                self._safe_addstr(y, 4, f" {en_str} ", en_color | curses.A_BOLD)
-                self._safe_addstr(y, 18, f"{item['id']:<22} │ ", curses.A_BOLD)
-                self._safe_addstr(y, 43, inst_str, inst_color)
-                self._safe_addstr(
-                    y,
-                    56,
-                    f" │ {item['name']:<24} ({item['category']})",
-                    curses.A_NORMAL,
-                )
-
-        actions_y = height - 4
-        self._safe_addstr(
-            actions_y,
-            4,
-            "── Actions ─────────────────────────────────────────────────────────────────────────────────────",
-            self._color_pair(1),
-        )
-        hk_str = (
-            "[Space] Enable/Disable  [I/Enter] Install Enabled  [D] Dry-Run Install  "
-            "[A] Toggle All  [/] Filter  [R] Refresh  [B] Back"
-        )
-        self._safe_addstr(actions_y + 1, 4, hk_str, curses.A_BOLD)
-        self._safe_addstr(height - 1, 4, f"💡 {self.status_msg}", self._color_pair(3))
+        items = self.get_filtered_optional_items()
+        self.optional_cursor = max(0, min(self.optional_cursor, len(items) - 1))
+        top, bottom, width = self._begin("🧩 Optional Software Catalog (bushel optional)")
+        self._safe_addstr(top, 4, f"{cat['optional_installed_count']} installed, {cat['optional_enabled_count']} enabled "
+                          f"of {cat['optional_total_count']}", self._color_pair(2) | curses.A_BOLD)
+        self._rule(top + 1, f"Filter: {self.optional_filter}" if self.optional_filter else "Packages")
+        rows = []
+        for i, item in enumerate(items):
+            line = (f" {'[✓]' if item.get('enabled') else '[ ]'} {pad(item['id'], 20)} "
+                    f"{'✅' if item.get('installed') else '⚪'} {pad(item['name'], 22)} ({item['category']}) "
+                    f"{item.get('description', '')} ")
+            attr = self._color_pair(4) | curses.A_BOLD if i == self.optional_cursor else (
+                self._color_pair(2) if item.get("enabled") else curses.A_NORMAL)
+            rows.append([(4, clip(line, width - 8), attr)])
+        self._draw_rows(rows or [[(6, "No package matches the filter.", self._color_pair(3))]], top + 2, bottom,
+                        focus=self.optional_cursor)
         self.stdscr.refresh()
 
     # ==========================================================================
     # Screen 6: CHANNELS, BREW AUTO-UPDATE & SCHEDULER (`channel`, `brew-autoupdate`, `schedule`)
     # ==========================================================================
     def draw_channels_screen(self):
-        self.stdscr.clear()
-        height, width = self._get_dimensions()
+        self._drawing = self.SCREEN_CHANNELS
         ch = self.ensure_channel_loaded()
         br = self.brew_settings
-        sched_h, sched_m, sched_clean, sched_upd = get_current_schedule()
-        daemon_loaded = is_launchagent_loaded()
+        sched_h, sched_m, clean, upd = get_current_schedule()
+        loaded = is_launchagent_loaded()
+        top, bottom, width = self._begin("📡 Channels, Homebrew Auto-Update & Daily Schedule")
+        onoff = lambda v: "✅ ON" if v else "❌ OFF"  # noqa: E731
+        rows = []
 
-        header = " 📡 Release Channels, Homebrew Auto-Update & Daily Scheduler "
-        self._safe_addstr(1, max(2, (width - len(header)) // 2), header, self._color_pair(1) | curses.A_BOLD)
+        def section(title, facts):
+            head = clip(f"── {title} ", width - 8)
+            rows.append([(4, head + "─" * (width - 8 - display_width(head)), self._color_pair(1))])
+            for line in flow(facts, width - 10, "  │  "):
+                rows.append([(6, line, curses.A_BOLD)])
 
-        # Section 1: Release Channels
-        y = 3
-        self._safe_addstr(
-            y,
-            4,
-            "── 1. Release Channels (bushel channel) ────────────────────────────────────────────────────────",
-            self._color_pair(1),
-        )
-        self._safe_addstr(
-            y + 1,
-            6,
-            f"Active Channel : {ch['active_channel'].upper()} (Target Tag: {ch['target_tag']})  │  "
-            f"Git: branch={ch['git']['branch']}, commit={ch['git']['commit']}, tag={ch['git']['tag']}",
-            curses.A_BOLD,
-        )
-        self._safe_addstr(
-            y + 2,
-            6,
-            f"Manifest URL   : {ch['manifest_url']} (Source: {ch['manifest_source']})",
-            curses.A_DIM,
-        )
-        ch_row = y + 3
-        for idx, ch_name in enumerate(VALID_CHANNELS):
-            ch_info = ch.get("available_channels", {}).get(ch_name, {})
-            is_act = ch_name == ch["active_channel"]
-            marker = "👉" if is_act else "  "
-            color = self._color_pair(2) | curses.A_BOLD if is_act else curses.A_NORMAL
-            self._safe_addstr(
-                ch_row + idx,
-                6,
-                f"{marker} [{idx + 1}] {ch_name:<8} -> tag: {ch_info.get('tag', 'N/A'):<14} │ {ch_info.get('description', '')}",
-                color,
-            )
-        self._safe_addstr(
-            ch_row + 3,
-            6,
-            "Channel Keys: [1] stable  [2] test  [3] edge  [C] Cycle  [Y] Sync Tag  [P] Sync & Rerun Setup  [D] Dry-Run Sync",
-            self._color_pair(3),
-        )
-
-        # Section 2: Homebrew Auto-Update
-        b_y = ch_row + 5
-        self._safe_addstr(
-            b_y,
-            4,
-            "── 2. Homebrew Auto-Update Controller (bushel brew-autoupdate) ─────────────────────────────────",
-            self._color_pair(1),
-        )
-        en_badge = "✅ ENABLED" if br["enabled"] else "❌ DISABLED"
-        gr_badge = "✅ ON (--greedy)" if br["greedy_casks"] else "❌ OFF"
-        pr_badge = "✅ ON" if br["cleanup_prune_all"] else "❌ OFF"
-        tap_badge = "🟢 Running" if br.get("native_autoupdate_running") else "⚪ Not Configured"
-        self._safe_addstr(
-            b_y + 1,
-            6,
-            f"Auto-Update: {en_badge}  │  Interval: {br['interval_seconds']}s  │  "
-            f"Greedy Casks: {gr_badge}  │  Prune Cache: {pr_badge}  │  Native Tap: {tap_badge}",
-            curses.A_BOLD,
-        )
-        self._safe_addstr(
-            b_y + 2,
-            6,
-            "Brew Keys   : [W] Toggle Auto-Update  [G] Toggle Greedy Casks  [U] Toggle Prune  [I] Set Interval  [N] Sync Native Tap",
-            self._color_pair(3),
-        )
-
-        # Section 3: Daily Automation & Scheduled GitHub Auto-Pull
-        s_y = b_y + 4
-        self._safe_addstr(
-            s_y,
-            4,
-            "── 3. Daily Automation & GitHub Auto-Pull Schedule (bushel schedule) ───────────────────────────",
-            self._color_pair(1),
-        )
-        d_badge = "🟢 Active" if daemon_loaded else "🔴 Inactive"
-        ap_badge = "✅ ON" if ch["auto_pull"] else "❌ OFF"
-        rr_badge = "✅ ON" if ch["rerun_playbook"] else "❌ OFF"
-        cl_badge = "✅ ON" if sched_clean else "❌ OFF"
-        up_badge = "✅ ON" if sched_upd else "❌ OFF"
-        self._safe_addstr(
-            s_y + 1,
-            6,
-            f"Daily Run Time: {format_schedule_time(sched_h, sched_m)}  │  LaunchAgent: {d_badge}",
-            curses.A_BOLD,
-        )
-        self._safe_addstr(
-            s_y + 2,
-            6,
-            f"Auto-Pull GitHub: {ap_badge}  │  Auto-Rerun Setup: {rr_badge}  │  "
-            f"Daily Disk Cleanup: {cl_badge}  │  Daily Software Updates: {up_badge}",
-            curses.A_BOLD,
-        )
-        self._safe_addstr(
-            s_y + 3,
-            6,
-            "Schedule Keys: [T] Set Time  [A] Toggle Auto-Pull  [E] Toggle Rerun  [K] Toggle Cleanup  "
-            "[V] Toggle Updates  [L] Reload  [X] Unload  [S] Prompt Menu",
-            self._color_pair(3),
-        )
-
-        actions_y = height - 3
-        self._safe_addstr(
-            actions_y,
-            4,
-            "[R] Refresh Status    [B/Esc] Back to Main Menu    [Q] Quit",
-            curses.A_BOLD,
-        )
-        self._safe_addstr(height - 1, 4, f"💡 {self.status_msg}", self._color_pair(3))
+        git = ch["git"]
+        section("Release channel (bushel channel)", [
+            f"Active: {ch['active_channel'].upper()} → {ch['target_tag']}",
+            f"Git: {git['branch']} @ {git['commit']}", f"Tag: {git['tag']}", f"Manifest: {ch['manifest_source']}"])
+        for name in VALID_CHANNELS:
+            info = ch.get("available_channels", {}).get(name, {})
+            active = name == ch["active_channel"]
+            rows.append([(6, f"{'●' if active else '○'} {name:<7} {info.get('tag', 'N/A'):<14} {info.get('description', '')}",
+                          self._color_pair(2) | curses.A_BOLD if active else curses.A_NORMAL)])
+        rows.append([])
+        section("Homebrew auto-update (bushel brew-autoupdate)", [
+            f"Auto-update: {onoff(br['enabled'])}", f"Every {br['interval_seconds']}s",
+            f"Greedy casks: {onoff(br['greedy_casks'])}", f"Prune: {onoff(br['cleanup_prune_all'])}",
+            f"Native tap: {'running' if br.get('native_autoupdate_running') else 'not set up'}"])
+        rows.append([])
+        section("Daily schedule (bushel schedule)", [
+            f"{format_schedule_time(sched_h, sched_m)}", f"Job: {'🟢 loaded' if loaded else '🔴 not loaded'}",
+            f"Auto-pull: {onoff(ch['auto_pull'])}", f"Rerun setup: {onoff(ch['rerun_playbook'])}",
+            f"Cleanup: {onoff(clean)}", f"Updates: {onoff(upd)}"])
+        self._draw_rows(rows, top, bottom)
         self.stdscr.refresh()
 
     # ==========================================================================
     # Screen 7: LOGS, RUN HISTORY & MANUAL PLAYBOOK RUN (`bushel logs` & `bushel run`)
     # ==========================================================================
     def draw_logs_screen(self):
-        self.stdscr.clear()
-        height, width = self._get_dimensions()
+        self._drawing = self.SCREEN_LOGS
         if self.current_log_data is None:
             self.refresh_logs_data()
-
-        header = " 📜 Playbook Execution History, Logs & Manual Run (bushel logs / bushel run) "
-        self._safe_addstr(1, max(2, (width - len(header)) // 2), header, self._color_pair(1) | curses.A_BOLD)
-
-        # Upper Pane: Run History Table
-        self._safe_addstr(
-            3,
-            4,
-            "── Playbook Execution History ([↑/↓] Select Run, [Enter/V] Full Log View) ──────────────────────",
-            self._color_pair(1),
-        )
-        hist_rows = min(8, max(4, (height - 14) // 2))
-        if not self.run_history:
-            self._safe_addstr(4, 6, "No playbook runs recorded yet. Press [M] or [D] to run a playbook.", curses.A_DIM)
-        else:
-            start_idx = max(0, min(self.logs_cursor - hist_rows + 1, len(self.run_history) - hist_rows))
-            if self.logs_cursor < start_idx:
-                start_idx = self.logs_cursor
-            visible_hist = self.run_history[start_idx : start_idx + hist_rows]
-            for i, h in enumerate(visible_hist):
-                real_idx = start_idx + i
-                y = 4 + i
-                badge = (
-                    "✅ PASS"
-                    if h.get("success") is True
-                    else ("🔄 RUN " if h.get("status") == "running" else "❌ FAIL")
-                )
-                dry_tag = " [DRY]" if h.get("dry_run") else ""
-                row_str = (
-                    f" {h.get('run_id', 'N/A'):<22} │ {badge} │ {h.get('playbook', 'N/A') + dry_tag:<18} │ "
-                    f"{h.get('duration_seconds', 0):>6}s │ ch:{h.get('channel', 'stable'):<6} │ {h.get('started_at', '')} "
-                )
-                if real_idx == self.logs_cursor:
-                    self._safe_addstr(y, 4, row_str, self._color_pair(4) | curses.A_BOLD)
-                else:
-                    color = self._color_pair(2) if h.get("success") else self._color_pair(5)
-                    self._safe_addstr(y, 4, row_str, color if h.get("success") is not None else curses.A_NORMAL)
-
-        # Lower Pane: Log Output Preview
-        log_y = 4 + hist_rows + 1
-        log_file_label = (self.current_log_data or {}).get("log_file") or "N/A"
-        self._safe_addstr(
-            log_y,
-            4,
-            f"── Log Output Preview ({log_file_label}) ───────────────────────",
-            self._color_pair(1),
-        )
-        log_lines = (self.current_log_data or {}).get("lines", [])
-        avail_log_rows = max(3, height - log_y - 5)
-        if not log_lines:
-            content_str = (self.current_log_data or {}).get("content", "No log file found.")
-            log_lines = content_str.splitlines() if content_str else ["No log file found."]
-
-        tail_preview = log_lines[-avail_log_rows:]
-        for idx, line in enumerate(tail_preview):
-            self._safe_addstr(log_y + 1 + idx, 4, f"  {line}", curses.A_NORMAL)
-
-        actions_y = height - 4
-        self._safe_addstr(
-            actions_y,
-            4,
-            "── Manual Playbook Run (bushel run) & Log Actions ──────────────────────────────────────────────",
-            self._color_pair(1),
-        )
-        hk_str = (
-            "[Enter/V] View Full Log  [M] Run site.yml  [D] Dry-Run site.yml  "
-            "[P] Pull & Run  [W] Run Custom Playbook  [R] Refresh  [B] Back"
-        )
-        self._safe_addstr(actions_y + 1, 4, hk_str, curses.A_BOLD)
-        self._safe_addstr(height - 1, 4, f"💡 {self.status_msg}", self._color_pair(3))
+        top, bottom, width = self._begin("📜 Run History & Logs (bushel logs / bushel run)")
+        self._rule(top, "Runs")
+        room = max(3, min(8, (bottom - top - 2) // 2))
+        rows = []
+        for i, h in enumerate(self.run_history):
+            ok = h.get("success")
+            badge = "✅ PASS" if ok is True else "🔄 RUN " if h.get("status") == "running" else "❌ FAIL"
+            name = h.get("playbook", "N/A") + (" [DRY]" if h.get("dry_run") else "")
+            line = (f" {badge} {h.get('started_at', '')[:16]:<16} {pad(name, 20)} {h.get('duration_seconds', 0):>6}s "
+                    f"{h.get('channel', 'stable'):<6} {h.get('run_id', 'N/A')} ")
+            attr = self._color_pair(4) | curses.A_BOLD if i == self.logs_cursor else (
+                curses.A_NORMAL if ok is None else self._color_pair(2 if ok else 5))
+            rows.append([(4, clip(line, width - 8), attr)])
+        self._draw_rows(rows or [[(6, "No playbook runs recorded yet.", curses.A_DIM)]], top + 1, top + 1 + room,
+                        focus=self.logs_cursor, name="LOGS_RUNS")
+        data = self.current_log_data or {}
+        y = top + 1 + room
+        self._rule(y, f"Log: {data.get('log_file') or 'none'}")
+        lines = data.get("lines") or (data.get("content") or "No log file found.").splitlines()
+        for i, line in enumerate(lines[-max(1, bottom - y - 1):]):
+            self._safe_addstr(y + 1 + i, 4, line.replace("\t", "    "))
         self.stdscr.refresh()
 
     # ==========================================================================
@@ -1060,6 +832,8 @@ class MacSuiteTUI:
             sync_res = sync_channel(rerun_playbook=False, dry_run=dry_run)
             for step in sync_res.get("steps", []):
                 print(f"  • {step}")
+            if sync_res.get("error"):
+                print(f"  ⚠ Not updated: {sync_res['error']}")
             print("-" * 75)
 
         mode_str = "DRY-RUN / PREVIEW" if dry_run else "EXECUTING PLAYBOOK"
@@ -1212,6 +986,8 @@ class MacSuiteTUI:
         print(f"🔄 Channel Sync [{res['channel']}] -> Tag: {res['target_tag']}")
         for step in res.get("steps", []):
             print(f"  • {step}")
+        if not res.get("synced"):
+            print(f"\n❌ Not updated: {res.get('error') or 'see the steps above'}")
         print("\n" + "=" * 75)
         input("Press [Enter] to return to Channels & Automation...")
         self.ensure_channel_loaded(force=True)
@@ -1349,7 +1125,7 @@ class MacSuiteTUI:
                 if unload_schedule():
                     print("\n🛑 LaunchAgent daemon unloaded and disabled.")
                 else:
-                    print("\n⚠️ No LaunchAgent plist found to unload.")
+                    print("\n⚠No LaunchAgent plist found to unload.")
                 input("\nPress [Enter] to continue...")
                 break
 
@@ -1410,6 +1186,14 @@ class MacSuiteTUI:
             if key == curses.KEY_RESIZE:
                 self.stdscr.clear()
                 continue
+            if key == ord("?"):
+                self.show_help()
+                continue
+            if key in (curses.KEY_UP, curses.KEY_DOWN) and self.current_screen in (self.SCREEN_OVERVIEW,
+                                                                                   self.SCREEN_CHANNELS):
+                step = 1 if key == curses.KEY_DOWN else -1
+                self.scroll[self.current_screen] = max(0, self.scroll.get(self.current_screen, 0) + step)
+                continue
 
             if self.current_screen == self.SCREEN_MAIN:
                 self.handle_main_menu_key(key)
@@ -1432,30 +1216,18 @@ class MacSuiteTUI:
 
     def _open_screen(self, screen_name):
         self.current_screen = screen_name
-        if screen_name == self.SCREEN_UPGRADES:
-            self.status_msg = "Upgrades: [Space] Toggle, [U] Upgrade, [D] Dry-Run, [S] Scan Outdated, [B] Back."
-        elif screen_name == self.SCREEN_STORAGE:
-            self.status_msg = "Storage: [Space] Toggle, [C] Clean Selected, [D] Dry-Run, [Z] Rescan, [R] Report, [B] Back."
-        elif screen_name == self.SCREEN_BLUEPRINT:
+        if screen_name in (self.SCREEN_BLUEPRINT, self.SCREEN_OPTIONAL):
             self.ensure_catalog_loaded()
-            self.status_msg = "Blueprint: [Space] Toggle, [P/Enter] Provision, [D] Dry-Run, [1-7] Role Presets, [B] Back."
-        elif screen_name == self.SCREEN_OPTIONAL:
-            self.ensure_catalog_loaded()
-            self.status_msg = "Optional Catalog: [Space] Enable/Disable, [I/Enter] Install Enabled, [D] Dry-Run, [/] Filter, [B] Back."
         elif screen_name == self.SCREEN_CHANNELS:
             self.ensure_channel_loaded()
-            self.status_msg = "Channels & Brew: [1-3] Set Channel, [Y] Sync, [W] Toggle Brew Auto-Update, [T] Schedule Time, [B] Back."
         elif screen_name == self.SCREEN_OVERVIEW:
             self.ensure_overview_loaded(force=True)
-            self.status_msg = "Overview: [R] Refresh, [M] Run Playbook, [Y] Sync Channel, [1-7] Open Module, [B] Back."
         elif screen_name == self.SCREEN_BACKUP:
             self.ensure_backup_loaded(force=True)
-            self.status_msg = "Backup: [N] Back Up Now, [D] Dry-Run, [A] Audit, [V] Verify, [Space] Toggle Category, [O] Restore, [B] Back."
         elif screen_name == self.SCREEN_LOGS:
             self.refresh_logs_data()
-            self.status_msg = "Logs & Run: [↑/↓] Select Run, [Enter/V] Full Log, [M] Run site.yml, [D] Dry-Run, [P] Pull & Run, [B] Back."
-        else:
-            self.status_msg = "Use [↑/↓] or [1-7] to select, [0] Overview, [Enter] to open module, [M] Run Playbook, [Q] Quit."
+        self.scroll.pop(screen_name, None)
+        self.status_msg = SCREEN_TIPS[screen_name]
 
     def handle_main_menu_key(self, key):
         max_idx = len(self.MAIN_MENU_ITEMS) - 1
@@ -1814,7 +1586,7 @@ class MacSuiteTUI:
     # ==========================================================================
     def _backup_kpi(self, bk):
         if bk.get("error"):
-            return "⚠️ CONFIG ERROR", bk["error"], self._color_pair(5)
+            return "⚠CONFIG ERROR", bk["error"], self._color_pair(5)
         if not bk.get("configured"):
             return "⚪ NOT SET UP", "Press [7] → [U] to run the setup wizard", curses.A_DIM
         if bk.get("setup_complete") is False and not bk.get("running"):
@@ -1838,80 +1610,77 @@ class MacSuiteTUI:
                 cfg = bc.load_config()
                 self.backup_data = {"cfg": cfg, "status": bm.get_backup_status(cfg),
                                     "categories": bc.category_rows(cfg), "error": None,
-                                    "setup": bsu.setup_checklist(cfg)}
+                                    "setup": bsu.setup_checklist(cfg), "doctor": doctor.last_result()}
             except bc.ConfigError as e:
                 self.backup_data = {"cfg": None, "status": bm.get_backup_status(), "categories": [], "error": str(e),
-                                    "setup": None}
+                                    "setup": None, "doctor": None}
         return self.backup_data
 
     def draw_backup_screen(self):
-        self.stdscr.clear()
-        height, width = self._get_dimensions()
+        self._drawing = self.SCREEN_BACKUP
         data = self.ensure_backup_loaded()
-        st = data["status"]
-        header = " 💾 Backup & Restore (bushel backup / bushel restore / GUI Backup tab) "
-        self._safe_addstr(1, max(2, (width - len(header)) // 2), header, self._color_pair(1) | curses.A_BOLD)
-        y = 3
+        st, cfg = data["status"], data["cfg"]
+        top, bottom, width = self._begin("💾 Backup & Restore (bushel backup / restore / doctor)")
+        ok, warn, bad = self._color_pair(2), self._color_pair(3), self._color_pair(5)
+        rows = []
+
+        def rule(label):
+            head = clip(f"── {label} ", width - 8)
+            rows.append([(4, head + "─" * (width - 8 - display_width(head)), self._color_pair(1))])
+
         if data["error"]:
-            self._safe_addstr(y, 4, f"⚠️  Config error: {data['error']}  ([C] edit config)", self._color_pair(5) | curses.A_BOLD)
-            y += 2
-        lr = st.get("last_run") or {}
-        self._safe_addstr(y, 4, f"Machine: {st['machine_id']}   Config: {st['config_path']}", curses.A_DIM)
-        sch = st["schedule"]
-        self._safe_addstr(y + 1, 4, f"Schedule: {sch['description']}  "
-                          f"[{'LOADED' if sch['loaded'] else 'NOT LOADED'}]   "
-                          f"Secrets passphrase: {'✅ in Keychain' if st['passphrase_set'] else '⚠️  not set'}   "
-                          f"Last run: {(lr.get('finished_at') or 'never').replace('T', ' ')[:16]} {lr.get('status', '')}",
-                          self._color_pair(2) if sch["loaded"] else self._color_pair(3))
-        y += 3
+            rows.append([(4, f"❌ Config error: {data['error']}  ([C] edit config)", bad | curses.A_BOLD)])
+        doc = data.get("doctor")
+        if doc:
+            icon, color = {"ok": ("✅", ok), "warn": ("🟡", warn)}.get(doc["status"], ("❌", bad))
+            rows.append([(4, f"{icon} {doc['summary']}  (doctor, {doc['checked_at'].replace('T', ' ')[:16]})",
+                          color | curses.A_BOLD)])
+            for c in [c for c in doc["checks"] if c["status"] == "fail"][:3]:
+                rows.append([(7, f"{c['title']}: {c['detail']}", bad)])
+        else:
+            rows.append([(4, "○ Not checked yet: press [Y] to test whether a restore would work", warn)])
+        for u in st.get("undecided", []):
+            rows.append([(4, f"❓ Needs a decision, not backed up: {u['path']} ({bm.human_bytes(u['bytes'])})  [M]", warn)])
+        if cfg and not cfg["categories"].get("home"):
+            rows.append([(4, "○ The rest of your home folder is not backed up: turn on category home", warn)])
         setup = data.get("setup")
         if setup and not setup.get("complete"):
-            marks = "  ".join(f"{'✅' if s_['done'] else '○'} {s_['label']}" for s_ in setup["steps"] if s_["required"])
-            self._safe_addstr(y - 1, 4, f"🧭 Setup incomplete (next: {setup['next_step']}) — press [U] for the wizard",
-                              self._color_pair(3) | curses.A_BOLD)
-            self._safe_addstr(y, 6, marks, curses.A_DIM)
-            y += 2
-        self._safe_addstr(y, 4, "── Destinations ([+] Add, [X] Remove, [E] Enable/Disable, [F] Profile, [T] Test) ─────────────",
-                          self._color_pair(1))
-        y += 1
+            rows.append([(4, f"🧭 Setup incomplete (next: {setup['next_step']}): press [U]", warn | curses.A_BOLD)])
+        lr, sch = st.get("last_run") or {}, st["schedule"]
+        for line in flow([f"Machine: {st['machine_id']}",
+                          f"Schedule: {sch['description']} [{'LOADED' if sch['loaded'] else 'NOT LOADED'}]",
+                          f"Passphrase: {'in Keychain' if st['passphrase_set'] else 'NOT SET'}",
+                          f"Last run: {(lr.get('finished_at') or 'never').replace('T', ' ')[:16]} {lr.get('status', '')}"],
+                         width - 8, "  │  "):
+            rows.append([(4, line, curses.A_DIM)])
+        rule("Destinations")
         if not st["destinations"]:
-            self._safe_addstr(y, 6, "No destinations yet. Press [+] to add a NAS (smb), folder, iCloud Drive or OneDrive.", curses.A_DIM)
-            y += 1
+            rows.append([(6, "None yet. Press [+] to add a NAS, folder, iCloud Drive or OneDrive.", curses.A_DIM)])
         for d in st["destinations"]:
-            if y >= height - 12:
-                break
-            mark = "●" if d["enabled"] else "○"
             last = (d.get("last_success") or "never").replace("T", " ")[:16]
-            row = (f"{mark} {d['name']:<12} {d['type']:<7} {d.get('profile') or '':<10} {str(d.get('status')).upper():<8} "
-                   f"{'DUE ' if d['due'] else ''}last OK {last}  {d.get('target') or ''}")
-            color = self._color_pair(2) if d.get("status") == "ok" else (
-                self._color_pair(5) if d.get("status") in ("failed", "missed") else curses.A_NORMAL)
-            self._safe_addstr(y, 6, row, color if d["enabled"] else curses.A_DIM)
-            y += 1
-        y += 1
-        self._safe_addstr(y, 4, "── Categories ([↑/↓] Select, [Space] Toggle; ★ = sent to essentials destinations) ─────────",
-                          self._color_pair(1))
-        y += 1
+            color = ok if d.get("status") == "ok" else bad if d.get("status") in ("failed", "missed") else (
+                warn if d.get("status") == "partial" else curses.A_NORMAL)
+            rows.append([(6, f"{'●' if d['enabled'] else '○'} {pad(d['name'], 12)} {d['type']:<8} {d.get('profile') or '':<10} "
+                          f"{str(d.get('status')).upper():<8} {'DUE ' if d['due'] else ''}last OK {last}  "
+                          f"{d.get('target') or ''}", color if d["enabled"] else curses.A_DIM)])
+        rule("Categories (★ = also sent to essentials destinations)")
+        focus = None
         for i, c in enumerate(data["categories"]):
-            if y >= height - 6:
-                break
+            if i == self.backup_cursor:
+                focus = len(rows)
             row = f"[{'x' if c['enabled'] else ' '}] {c['id']:<14}{'★' if c['essential'] else ' '} {c['label']}"
-            attr = self._color_pair(4) | curses.A_BOLD if i == self.backup_cursor else curses.A_NORMAL
-            self._safe_addstr(y, 6, row, attr)
-            y += 1
-        cfg = data["cfg"]
-        if cfg and y < height - 5:
+            rows.append([(6, clip(row, width - 10),
+                          self._color_pair(4) | curses.A_BOLD if i == self.backup_cursor else curses.A_NORMAL)])
+        if cfg:
             ws = cfg["workspaces"]
-            self._safe_addstr(y + 1, 4, f"Workspaces: {', '.join(ws['roots']) or '(none)'}   .gitignore: "
-                              f"{'ON' if ws['respect_gitignore'] else 'OFF'}   ignore file: {ws['ignore_file']}   "
-                              f"excludes: {bc.get_excludes_path()}", curses.A_DIM)
-        actions_y = height - 4
-        self._safe_addstr(actions_y, 4, "── Backup & Restore Actions ─────────────────────────────────────────────────────────────────",
-                          self._color_pair(1))
-        self._safe_addstr(actions_y + 1, 4, "[U] Setup Wizard  [N] Back Up Now  [D] Dry-Run  [A] Audit  [V] Verify  [K] List Backups  [O] Restore  "
-                          "[S] Schedule  [W] Workspaces  [H] Photos  [I] Excludes  [P] Passphrase  [L] Log  [C] Config  [R] Refresh  [B] Back",
-                          curses.A_BOLD)
-        self._safe_addstr(height - 1, 4, f"💡 {self.status_msg}", self._color_pair(3))
+            rows.append([(6, f"Workspaces: {', '.join(ws['roots']) or '(none)'}  .gitignore: "
+                          f"{'ON' if ws['respect_gitignore'] else 'OFF'}", curses.A_DIM)])
+        # at the first or last category, show everything above or below it too
+        if focus is not None and self.backup_cursor == 0 and focus < bottom - top:
+            focus = 0
+        elif focus is not None and self.backup_cursor == len(data["categories"]) - 1:
+            focus = len(rows) - 1
+        self._draw_rows(rows, top, bottom, focus=focus)
         self.stdscr.refresh()
 
     def _backup_session(self, title, fn, pause=True):
@@ -1982,8 +1751,30 @@ class MacSuiteTUI:
             if not results:
                 raise bc.ConfigError("No enabled destinations.")
             backup_cli._human_verify(results)
-            return "Verify: in sync." if all(r.get("ok") for r in results) else "Verify: differences found."
+            return "Verify: in sync." if all(r.get("ok") for r in results) else "Verify: problems found."
         return self._backup_session("🧪 Verify Backup", go)
+
+    def backup_doctor(self):
+        def go():
+            res = doctor.run(progress=self._progress)
+            doctor.print_human(res)
+            return f"Doctor: {res['summary']}."
+        return self._backup_session("🩺 Doctor", go)
+
+    def backup_decide_home(self):
+        def go():
+            cfg = bc.load_config()
+            items = bm.undecided_items(cfg, bm.display_state()[0])
+            if not items:
+                return "Nothing needs a decision."
+            for u in items:
+                print(f"\n{u['path']}: {bm.human_bytes(u['bytes'])}, {u['files']} files")
+                a = self._ask("(i)nclude, (e)xclude, or Enter to decide later", "").lower()[:1]
+                if a in ("i", "e"):
+                    bc.decide_home(cfg, [u["path"]], a == "i")
+                    self._save_backup_cfg(cfg)
+            return "Saved. Included items are copied by the next backup."
+        return self._backup_session("❓ Needs a decision", go)
 
     def backup_list(self):
         def go():
@@ -2023,7 +1814,7 @@ class MacSuiteTUI:
             self._save_backup_cfg(cfg)
             r = bsu.test_destination(bc.get_destination(cfg, name),
                                      notify=lambda m: self._progress(f"⏳ {m}"))
-            print(f"{'✅' if r['ok'] else '⚠️ '} {name}: {r['message']}")
+            print(f"{'✅' if r['ok'] else '⚠'} {name}: {r['message']}")
             return f"Added destination {name}."
         return self._backup_session("➕ Add Backup Destination", go)
 
@@ -2151,7 +1942,7 @@ class MacSuiteTUI:
         def go():
             cfg = bc.load_config()
             print("The passphrase encrypts the secrets bundle and is stored in your login Keychain.")
-            print("⚠️  Also save it in a password manager: the new Mac needs it to restore secrets.")
+            print("⚠ Also save it in a password manager: the new Mac needs it to restore secrets.")
             p1 = getpass.getpass("New passphrase: ")
             if p1 != getpass.getpass("Repeat: "):
                 raise bc.ConfigError("Passphrases don't match.")
@@ -2219,6 +2010,8 @@ class MacSuiteTUI:
             "d": lambda: self.backup_run(True),
             "a": self.backup_audit,
             "v": self.backup_verify,
+            "y": self.backup_doctor,
+            "m": self.backup_decide_home,
             "k": self.backup_list,
             "t": self.backup_test_destinations,
             "+": self.backup_add_destination,

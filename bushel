@@ -55,9 +55,10 @@ usage() {
     echo "  bushel brew-autoupdate [status|enable|disable] Control Homebrew auto-update"
     echo "  bushel channel [status|list|set|sync]  Manage release channels (edge, test, stable)"
     echo "  bushel schedule [--time HH:MM ...] [--reload|--unload|--show-log]  Daily LaunchAgent & auto-pull"
-    echo "  bushel backup [setup|status|run|audit|verify|list|dest|schedule|secrets|category|workspaces|photos|excludes|config]"
+    echo "  bushel backup [setup|status|run|audit|verify|list|dest|schedule|secrets|category|home|workspaces|photos|excludes|config]"
     echo "                                       Targeted backup (configs, encrypted secrets, inventory, workspaces)"
     echo "  bushel restore --from DEST [--category ID ...] [--dry-run]  Restore a backup onto this Mac"
+    echo "  bushel doctor [--quick]              Test whether a restore would work (exit 0 ok, 1 warnings, 2 problems)"
     echo "  bushel logs [--history|--last|--run-id ID] [--follow]  Inspect or tail playbook logs"
     echo "  bushel runs [list|active]            List recent or in-progress playbook runs"
     echo ""
@@ -74,7 +75,7 @@ usage() {
     echo "  bushel --schedule [TIME]             Configure daily LaunchAgent (e.g. bushel --schedule 14:30)"
 }
 
-KNOWN_COMMANDS=" run apply status setup blueprint storage cleanup report update outdated optional brew-autoupdate channel schedule logs runs gui tui backup restore --json --plain -q --quiet --run --apply --gui --status --setup --optional --channel --brew-autoupdate --logs --cleanup --dry-run --preview --update --check-outdated --all --report --schedule "
+KNOWN_COMMANDS=" run apply status setup blueprint storage cleanup report update outdated optional brew-autoupdate channel schedule logs runs gui tui backup restore doctor --json --plain -q --quiet --run --apply --gui --status --setup --optional --channel --brew-autoupdate --logs --cleanup --dry-run --preview --update --check-outdated --all --report --schedule "
 
 # Validate the invocation before any bootstrap work so scripts get fast, predictable failures.
 case "${1:-}" in
@@ -105,7 +106,7 @@ if ! command -v ansible-playbook &>/dev/null; then
 fi
 
 case "${1:-}" in
-    run|apply|status|setup|blueprint|storage|cleanup|report|update|outdated|optional|brew-autoupdate|channel|schedule|logs|runs|gui|tui|backup|restore)
+    run|apply|status|setup|blueprint|storage|cleanup|report|update|outdated|optional|brew-autoupdate|channel|schedule|logs|runs|gui|tui|backup|restore|doctor)
         exec python3 -m cli.main "$@"
         ;;
     --json|--plain|-q|--quiet)

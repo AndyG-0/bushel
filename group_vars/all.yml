@@ -167,9 +167,9 @@ schedule_include_updates: true        # Run software updates in daily LaunchAgen
 # ==============================================================================
 # Container Cleanup Settings (Podman & Docker)
 # ==============================================================================
-podman_prune_all: true                # podman system prune -a --volumes -f
+podman_prune_all: true                # podman system prune -a -f (keeps volumes)
 podman_start_machine_if_stopped: true # Briefly starts podman VM if stopped to prune
-docker_prune_all: true                # docker system prune -a --volumes -f (if docker daemon running)
+docker_prune_all: true                # docker system prune -a -f (keeps volumes; if docker daemon running)
 purge_container_cache_dirs: true      # ~/.local/share/containers/cache
 
 # ==============================================================================

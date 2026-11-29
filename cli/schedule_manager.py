@@ -2,17 +2,21 @@
 """
 Daily LaunchAgent schedule management shared by the CLI, TUI and GUI.
 
-Reads/writes schedule settings in group_vars/all.yml, reports launchd state,
+Reads/writes schedule settings in the user's settings, reports launchd state,
 and reloads/unloads the daily maintenance LaunchAgent.
 """
 
 import os
-import re
 import subprocess
+import sys
 
 CLI_DIR = os.path.dirname(os.path.abspath(__file__))
+if CLI_DIR not in sys.path:
+    sys.path.insert(0, CLI_DIR)
+
+import user_settings  # noqa: E402
+
 WORKSPACE_DIR = os.path.dirname(CLI_DIR)
-VARS_FILE = os.path.join(WORKSPACE_DIR, "group_vars", "all.yml")
 LAUNCHAGENT_LABEL = "io.bushel.maintenance"
 PLIST_PATH = os.path.expanduser(f"~/Library/LaunchAgents/{LAUNCHAGENT_LABEL}.plist")
 DAEMON_LOG_CANDIDATES = (
@@ -22,61 +26,34 @@ DAEMON_LOG_CANDIDATES = (
 
 
 def get_current_schedule(vars_file=None):
-    """Return (hour, minute, cleanup_enabled, updates_enabled) from group_vars/all.yml."""
-    vars_file = vars_file or VARS_FILE
-    hour, minute = 9, 0
-    cleanup_enabled = True
-    updates_enabled = True
+    """Return (hour, minute, cleanup_enabled, updates_enabled) (defaults plus user settings)."""
+    values = user_settings.load(vars_file)
 
-    if os.path.exists(vars_file):
-        try:
-            with open(vars_file, "r", encoding="utf-8") as f:
-                content = f.read()
-            h_match = re.search(r"schedule_daily_hour:\s*(\d+)", content)
-            m_match = re.search(r"schedule_daily_minute:\s*(\d+)", content)
-            c_match = re.search(r"schedule_include_cleanup:\s*(true|false)", content, re.IGNORECASE)
-            u_match = re.search(r"schedule_include_updates:\s*(true|false)", content, re.IGNORECASE)
+    def number(name, default):
+        return values[name] if type(values.get(name)) is int else default
 
-            if h_match:
-                hour = int(h_match.group(1))
-            if m_match:
-                minute = int(m_match.group(1))
-            if c_match:
-                cleanup_enabled = c_match.group(1).lower() == "true"
-            if u_match:
-                updates_enabled = u_match.group(1).lower() == "true"
-        except Exception:
-            pass
-    return hour, minute, cleanup_enabled, updates_enabled
+    def flag(name):
+        return values[name] if isinstance(values.get(name), bool) else True
 
-
-def _set_bool_var(content, name, value):
-    val_str = "true" if value else "false"
-    pattern = rf"{name}:\s*(true|false)"
-    if re.search(pattern, content, re.IGNORECASE):
-        return re.sub(pattern, f"{name}: {val_str}", content, flags=re.IGNORECASE)
-    return content + f"\n{name}: {val_str}\n"
+    return (
+        number("schedule_daily_hour", 9),
+        number("schedule_daily_minute", 0),
+        flag("schedule_include_cleanup"),
+        flag("schedule_include_updates"),
+    )
 
 
 def update_schedule_in_vars(hour=None, minute=None, cleanup_enabled=None, updates_enabled=None, vars_file=None):
-    """Persist schedule time and task toggles in group_vars/all.yml."""
-    vars_file = vars_file or VARS_FILE
-    if not os.path.exists(vars_file):
-        return
-    with open(vars_file, "r", encoding="utf-8") as f:
-        content = f.read()
-
-    if hour is not None:
-        content = re.sub(r"schedule_daily_hour:\s*\d+", f"schedule_daily_hour: {hour}", content)
-    if minute is not None:
-        content = re.sub(r"schedule_daily_minute:\s*\d+", f"schedule_daily_minute: {minute}", content)
-    if cleanup_enabled is not None:
-        content = _set_bool_var(content, "schedule_include_cleanup", cleanup_enabled)
-    if updates_enabled is not None:
-        content = _set_bool_var(content, "schedule_include_updates", updates_enabled)
-
-    with open(vars_file, "w", encoding="utf-8") as f:
-        f.write(content)
+    """Save schedule time and task toggles in the user's settings."""
+    user_settings.save(
+        {
+            "schedule_daily_hour": None if hour is None else int(hour),
+            "schedule_daily_minute": None if minute is None else int(minute),
+            "schedule_include_cleanup": None if cleanup_enabled is None else bool(cleanup_enabled),
+            "schedule_include_updates": None if updates_enabled is None else bool(updates_enabled),
+        },
+        vars_file,
+    )
 
 
 def is_launchagent_loaded():

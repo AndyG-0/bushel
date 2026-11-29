@@ -65,7 +65,7 @@ Opens the interactive Curses TUI with CLI & GUI feature parity across 7 screens:
 1. **`[1]` 🔄 Upgrades & Software Maintenance** (`bushel update`): Toggle upgrade targets, run upgrades, dry-run preview, or scan outdated software.
 2. **`[2]` 🧹 Storage & Safe Disk Reclamation** (`bushel cleanup`): Toggle cache/container/Xcode categories, rescan sizes (`Z`), clean selected, dry-run preview, or generate & open the HTML report.
 3. **`[3]` 🛠️ Core Blueprint Setup & Provisioning** (`bushel setup`): Inspect live installation status of all core blueprint components & VS Code extensions, provision selected items, dry-run, or run role presets (`--core`, `--shell`, `--languages`, `--vscode`, `--podman`, `--optional`).
-4. **`[4]` 🧩 Optional Software Catalog** (`bushel optional`): Search/filter optional apps, enable/disable packages in `group_vars/all.yml`, and install (or dry-run install) enabled apps.
+4. **`[4]` 🧩 Optional Software Catalog** (`bushel optional`): Search/filter optional apps, enable/disable packages in your settings (`~/.config/bushel/settings.yml`), and install (or dry-run install) enabled apps.
 5. **`[5]` 📡 Release Channels, Brew Auto-Update & Scheduler** (`bushel channel`, `bushel brew-autoupdate`, `bushel schedule`): Switch between `stable`/`test`/`edge`, sync GitHub tags (with optional setup rerun or dry-run), configure Homebrew auto-update (`--greedy`, interval, cache prune, native tap), and manage the daily LaunchAgent scheduler (including GitHub auto-pull and auto-rerun toggles).
 6. **`[6]` 📜 Playbook Execution Logs, Run History & Manual Run** (`bushel logs`, `bushel run`): Browse historical playbook runs, inspect execution logs, or trigger `site.yml` / custom playbooks (`--pull`, `--dry-run`, `--tags`).
 
@@ -193,12 +193,13 @@ Bushel backs up **what can't be reinstalled** and records **what can**, so a new
 | `user_data` | Pictures, Music, Movies (Desktop/Documents skipped when iCloud syncs them) | Copied back |
 | `workspaces` | Your code, **without** dependency/build folders | Copied back; reinstall dependencies as usual |
 | `shell_history` | Shell history files | Copied back |
+| `home` | Everything else in your home folder, minus what can be downloaded again (caches, toolchains, emulators, models) | Copied back |
 
 **Quick start:** run the setup wizard. It walks through destination (with a live test), what to back up, the secrets passphrase, the schedule and a first backup, and shows a checklist of what is still missing.
 - CLI: `bushel backup setup` (interactive), or scripted:
   `bushel backup setup -y --dest-type smb --url smb://<host>/<share>/Bushel --test --passphrase-stdin --run full`
 - TUI: screen **[7]** → **[U] Setup Wizard** (same prompts as the CLI).
-- GUI: **💾 Backup & Restore → 🧭 Set Up Backups** (opens automatically until setup is complete).
+- GUI: **💾 Backup & Restore → 🧭 Set Up Backups** (opens automatically until there is a destination, and goes away once setup is complete; **Destinations → Run the setup wizard again** brings it back).
 - `bushel backup setup --status` prints the checklist (exit code 1 while incomplete). If the destination already holds a backup for some machine, the wizard says so and points you at restore instead.
 - Scheduled runs use the installed `~/.local/bin/bushel` when its active channel includes backup support, otherwise the checkout that installed the schedule.
 
@@ -207,6 +208,21 @@ Bushel backs up **what can't be reinstalled** and records **what can**, so a new
 **Configuration** lives outside the repo in `~/.config/bushel/` (override with `BUSHEL_CONFIG_DIR`):
 - `backup.toml`: destinations, schedule, categories, workspace roots, extra paths (`bushel backup config edit`).
 - `backup-excludes`: gitignore-style list of well-known dependency folders (`node_modules/`, `.venv/`, `target/`, `DerivedData/`, …), pre-filled and editable (`bushel backup excludes add|remove|reset`).
+
+**Would a restore work?** `bushel doctor` opens the latest encrypted bundle, restores a sample of files into a temporary folder and compares them, and checks the schedule, unreadable locations, free space, unpushed repositories and more. It changes nothing. Exit code 0 is ok, 1 warnings, 2 problems. `--quick` skips what needs the destination; `--json` lists everything. (`bushel status` only shows what was recorded.)
+
+A notification appears when a scheduled backup fails, is incomplete or is overdue, at most once a day per problem. Turn it off with `bushel doctor --no-alerts`.
+
+**The rest of home** (`bushel backup home`): a new folder in your home is backed up without having to list it. A top-level item over 1 GB that you haven't decided about is not copied; `bushel backup status` lists it until you run `bushel backup home include <item>` or `exclude <item>`. `bushel backup home scan` shows the size and copies nothing. `Library` is not part of it; app settings come from `app_configs`. Tokens, credential files and small private files in dot folders go to the encrypted bundle. New configurations start with this on; existing ones keep it off until `bushel backup home enable`.
+
+**Databases:** SQLite files in use are copied as a consistent snapshot. A server's data folder (Postgres, MySQL) copied while the server runs may not restore; write a dump first with a command in `backup.toml`:
+
+```toml
+[hooks]
+pre_backup = ["docker exec db pg_dumpall -U postgres > ~/docker/dump.sql"]
+```
+
+Hooks run before every backup. If one fails, the rest is still backed up and the run is marked partial.
 
 **Smart workspace backup** (each switch can be toggled with `bushel backup workspaces`):
 - Dependency folders from `backup-excludes` are skipped.
@@ -237,7 +253,7 @@ Each destination holds `<machine>/current/` (a mirror), `<machine>/changed/<date
 - `skip` leaves it out, and copies already at the destination are kept. Choose it only if everything is in iCloud Photos or copied elsewhere. iCloud is sync, not a backup: deleting a photo deletes it on every device.
 - Restore puts a library beside any existing one, as `<name> (Bushel restore).photoslibrary`, and never merges the two.
 
-The same features are in the GUI (**💾 Backup & Restore** tab, plus an Overview card) and the TUI (screen **[7]**).
+The same features are in the GUI (**💾 Backup & Restore** tab, plus an Overview card) and the TUI (screen **[7]**). The GUI tab has five parts: Status (readiness and coverage), Restore (with a file browser), What's backed up, Destinations and Schedule. Changed settings are saved together from the bar at the bottom. In the TUI, **[?]** lists every key of a screen.
 
 ### 🔁 Migrating to a New Mac
 The full guide, including options, single files, older versions and interrupted restores, is in **[docs/RESTORE.md](docs/RESTORE.md)**.
@@ -254,7 +270,7 @@ On the **new** Mac:
 2. `bushel backup dest add nas --type smb --url smb://<host>/<share>/Bushel` (or point `--from` at any folder). The setup wizard does the same and tells you when it finds existing backups there.
 3. `bushel restore --from nas --dry-run` to review the plan, then `bushel restore --from nas`.
    - Software is reinstalled from the inventory.
-   - Existing files that differ are kept as `*.bushel-pre-restore`.
+   - Existing files that differ are kept as `*.bushel-pre-restore*`.
    - Secrets are unlocked with your passphrase.
 4. Work through the printed post-restore checklist (sign-ins, `ssh-add`, LaunchAgents to load), then run `bushel backup setup` (or TUI [7] → [U], or the GUI wizard) to start backing up the new Mac.
 
@@ -300,7 +316,7 @@ On the **new** Mac:
 | Category | Reclaimed Targets | Safe Guardrails |
 | :--- | :--- | :--- |
 | **🗑️ Lume Residuals** | `~/.lume`, `~/Library/Caches/lume`, `~/Library/HTTPStorages/lume` | Purges leftover uninstalled Lume VM data |
-| **🐳 Podman / Docker** | `podman system prune -a --volumes -f`, container cache dirs, `docker system prune` | Reclaims unused images, stopped containers, and dangling volumes |
+| **🐳 Podman / Docker** | `podman system prune -a -f`, container cache dirs, `docker system prune -a -f` | Reclaims unused images and stopped containers. Volumes are kept |
 | **🛠️ Xcode & Developer** | `~/Library/Developer/Xcode/DerivedData`, `CoreSimulator/Caches`, `xcrun simctl delete unavailable` | Recreates empty DerivedData; removes unavailable simulator runtimes |
 | **📦 Package Managers** | `uv`, `pip`, `npm`, `pnpm`, `yarn`, `gradle`, `cargo`, `go`, `pre-commit`, `ms-playwright` | Cleans downloaded tarballs, package caches, and build caches |
 | **🧹 Temporary Files** | `$TMPDIR` test artifacts (`pytest-*`, `*.xcresult`, `node-compile-cache`), `~/tmp` > 3 days | Ignores active Unix domain sockets and system locks |

@@ -6,18 +6,21 @@ individual Homebrew package versions after initial installation.
 """
 
 import os
-import re
 import shutil
 import subprocess
+import sys
 
 CLI_DIR = os.path.dirname(os.path.abspath(__file__))
+if CLI_DIR not in sys.path:
+    sys.path.insert(0, CLI_DIR)
+
+import user_settings  # noqa: E402
+
 WORKSPACE_DIR = os.path.dirname(CLI_DIR)
-VARS_FILE = os.path.join(WORKSPACE_DIR, "group_vars", "all.yml")
 
 
 def get_brew_autoupdate_settings(vars_file=None):
-    """Read Homebrew auto-update configuration from group_vars/all.yml."""
-    target_file = vars_file or VARS_FILE
+    """Read Homebrew auto-update configuration (defaults plus user settings)."""
     settings = {
         "enabled": True,
         "interval_seconds": 86400,
@@ -26,26 +29,16 @@ def get_brew_autoupdate_settings(vars_file=None):
         "brew_installed": shutil.which("brew") is not None or os.path.exists("/opt/homebrew/bin/brew"),
         "native_autoupdate_running": False,
     }
-    if os.path.exists(target_file):
-        try:
-            with open(target_file, "r", encoding="utf-8") as f:
-                content = f.read()
-
-            en_m = re.search(r"brew_autoupdate_enabled:\s*(true|false)", content, re.IGNORECASE)
-            int_m = re.search(r"brew_autoupdate_interval:\s*(\d+)", content)
-            gr_m = re.search(r"update_homebrew_casks_greedy:\s*(true|false)", content, re.IGNORECASE)
-            cl_m = re.search(r"homebrew_cleanup_prune_all:\s*(true|false)", content, re.IGNORECASE)
-
-            if en_m:
-                settings["enabled"] = en_m.group(1).lower() == "true"
-            if int_m:
-                settings["interval_seconds"] = int(int_m.group(1))
-            if gr_m:
-                settings["greedy_casks"] = gr_m.group(1).lower() == "true"
-            if cl_m:
-                settings["cleanup_prune_all"] = cl_m.group(1).lower() == "true"
-        except Exception:
-            pass
+    values = user_settings.load(vars_file)
+    for key, name in (
+        ("enabled", "brew_autoupdate_enabled"),
+        ("greedy_casks", "update_homebrew_casks_greedy"),
+        ("cleanup_prune_all", "homebrew_cleanup_prune_all"),
+    ):
+        if isinstance(values.get(name), bool):
+            settings[key] = values[name]
+    if isinstance(values.get("brew_autoupdate_interval"), int):
+        settings["interval_seconds"] = values["brew_autoupdate_interval"]
 
     # Check if homebrew/autoupdate native launchd agent is present
     plist_autoupdate = os.path.expanduser(
@@ -64,74 +57,24 @@ def update_brew_autoupdate_settings(
     vars_file=None,
 ):
     """
-    Update Homebrew auto-update settings in group_vars/all.yml and optionally
+    Update Homebrew auto-update settings in the user's settings and optionally
     configure `brew autoupdate` if requested.
     """
-    target_file = vars_file or VARS_FILE
-    if os.path.exists(target_file):
-        with open(target_file, "r", encoding="utf-8") as f:
-            content = f.read()
+    def flag(value):
+        return None if value is None else bool(value)
 
-        if enabled is not None:
-            val = "true" if enabled else "false"
-            if re.search(r"brew_autoupdate_enabled:\s*(true|false)", content, re.IGNORECASE):
-                content = re.sub(
-                    r"brew_autoupdate_enabled:\s*(true|false)",
-                    f"brew_autoupdate_enabled: {val}",
-                    content,
-                    flags=re.IGNORECASE,
-                )
-            else:
-                content += f"\nbrew_autoupdate_enabled: {val}\n"
+    user_settings.save(
+        {
+            "brew_autoupdate_enabled": flag(enabled),
+            "update_homebrew": flag(enabled),  # keep in step with the master toggle
+            "brew_autoupdate_interval": None if interval_seconds is None else max(3600, int(interval_seconds)),
+            "update_homebrew_casks_greedy": flag(greedy_casks),
+            "homebrew_cleanup_prune_all": flag(cleanup_prune_all),
+        },
+        vars_file,
+    )
 
-            # Keep update_homebrew synchronized
-            if re.search(r"update_homebrew:\s*(true|false)", content, re.IGNORECASE):
-                content = re.sub(
-                    r"update_homebrew:\s*(true|false)",
-                    f"update_homebrew: {val}",
-                    content,
-                    flags=re.IGNORECASE,
-                )
-
-        if interval_seconds is not None:
-            interval_seconds = max(3600, int(interval_seconds))
-            if re.search(r"brew_autoupdate_interval:\s*\d+", content):
-                content = re.sub(
-                    r"brew_autoupdate_interval:\s*\d+",
-                    f"brew_autoupdate_interval: {interval_seconds}",
-                    content,
-                )
-            else:
-                content += f"\nbrew_autoupdate_interval: {interval_seconds}\n"
-
-        if greedy_casks is not None:
-            val = "true" if greedy_casks else "false"
-            if re.search(r"update_homebrew_casks_greedy:\s*(true|false)", content, re.IGNORECASE):
-                content = re.sub(
-                    r"update_homebrew_casks_greedy:\s*(true|false)",
-                    f"update_homebrew_casks_greedy: {val}",
-                    content,
-                    flags=re.IGNORECASE,
-                )
-            else:
-                content += f"\nupdate_homebrew_casks_greedy: {val}\n"
-
-        if cleanup_prune_all is not None:
-            val = "true" if cleanup_prune_all else "false"
-            if re.search(r"homebrew_cleanup_prune_all:\s*(true|false)", content, re.IGNORECASE):
-                content = re.sub(
-                    r"homebrew_cleanup_prune_all:\s*(true|false)",
-                    f"homebrew_cleanup_prune_all: {val}",
-                    content,
-                    flags=re.IGNORECASE,
-                )
-            else:
-                content += f"\nhomebrew_cleanup_prune_all: {val}\n"
-
-        with open(target_file, "w", encoding="utf-8") as f:
-            f.write(content)
-
-    updated = get_brew_autoupdate_settings(vars_file=target_file)
+    updated = get_brew_autoupdate_settings(vars_file=vars_file)
 
     if configure_native_tap and updated["brew_installed"]:
         try:
@@ -163,4 +106,4 @@ def update_brew_autoupdate_settings(
         except Exception:
             pass
 
-    return get_brew_autoupdate_settings(vars_file=target_file)
+    return get_brew_autoupdate_settings(vars_file=vars_file)

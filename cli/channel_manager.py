@@ -7,16 +7,20 @@ under ~/.local/share/bushel/channels/<channel> for global installs.
 """
 
 import os
-import re
 import json
 import shutil
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 
 CLI_DIR = os.path.dirname(os.path.abspath(__file__))
+if CLI_DIR not in sys.path:
+    sys.path.insert(0, CLI_DIR)
+
+import user_settings  # noqa: E402
+
 WORKSPACE_DIR = os.path.dirname(CLI_DIR)
-VARS_FILE = os.path.join(WORKSPACE_DIR, "group_vars", "all.yml")
 LOCAL_CHANNELS_FILE = os.path.join(WORKSPACE_DIR, "channels", "channels.json")
 
 VALID_CHANNELS = ("stable", "test", "edge")
@@ -64,40 +68,19 @@ def ensure_channel_directory(channel, source_dir=None):
             dest,
             ignore=shutil.ignore_patterns(".bushel", "__pycache__", "*.pyc", ".DS_Store"),
         )
-        dest_vars = os.path.join(dest, "group_vars", "all.yml")
-        if os.path.exists(dest_vars):
-            update_channel_settings(channel=channel, vars_file=dest_vars)
     return dest
 
 
 def get_channel_settings(vars_file=None):
-    """Read current channel, manifest URL, and auto-pull/rerun flags from group_vars/all.yml."""
-    target_file = vars_file or VARS_FILE
+    """Read the channel, manifest URL and auto-pull/rerun flags (defaults plus user settings)."""
+    values = user_settings.load(vars_file)
+    channel = values.get("release_channel")
     settings = {
-        "channel": "stable",
-        "manifest_url": "https://andyg-0.github.io/bushel/channels.json",
-        "auto_pull": True,
-        "rerun_playbook": True,
+        "channel": channel if channel in VALID_CHANNELS else "stable",
+        "manifest_url": values.get("channels_manifest_url") or "https://andyg-0.github.io/bushel/channels.json",
+        "auto_pull": bool(values.get("schedule_auto_pull", True)),
+        "rerun_playbook": bool(values.get("schedule_rerun_playbook", True)),
     }
-    if os.path.exists(target_file):
-        try:
-            with open(target_file, "r", encoding="utf-8") as f:
-                content = f.read()
-            ch_m = re.search(r'release_channel:\s*["\']?([a-zA-Z0-9_-]+)["\']?', content)
-            url_m = re.search(r'channels_manifest_url:\s*["\']?([^\s"\']+)["\']?', content)
-            ap_m = re.search(r"schedule_auto_pull:\s*(true|false)", content, re.IGNORECASE)
-            rr_m = re.search(r"schedule_rerun_playbook:\s*(true|false)", content, re.IGNORECASE)
-
-            if ch_m and ch_m.group(1) in VALID_CHANNELS:
-                settings["channel"] = ch_m.group(1)
-            if url_m:
-                settings["manifest_url"] = url_m.group(1)
-            if ap_m:
-                settings["auto_pull"] = ap_m.group(1).lower() == "true"
-            if rr_m:
-                settings["rerun_playbook"] = rr_m.group(1).lower() == "true"
-        except Exception:
-            pass
 
     # In global mode (without an explicit vars_file override), also check active_channel pointer
     if vars_file is None and is_global_environment():
@@ -114,70 +97,30 @@ def get_channel_settings(vars_file=None):
 
 
 def update_channel_settings(channel=None, auto_pull=None, rerun_playbook=None, vars_file=None):
-    """Update release_channel, schedule_auto_pull, or schedule_rerun_playbook in group_vars/all.yml."""
-    target_file = vars_file or VARS_FILE
+    """Save the release channel, auto-pull or rerun flags in the user's settings."""
     if channel is not None and channel not in VALID_CHANNELS:
         raise ValueError(f"Invalid channel '{channel}'. Must be one of: {', '.join(VALID_CHANNELS)}")
 
-    if os.path.exists(target_file):
-        with open(target_file, "r", encoding="utf-8") as f:
-            content = f.read()
-
-        if channel is not None:
-            if re.search(r"release_channel:\s*.*", content):
-                content = re.sub(
-                    r'release_channel:\s*["\']?[a-zA-Z0-9_-]+["\']?',
-                    f'release_channel: "{channel}"',
-                    content,
-                )
-            else:
-                content += f'\nrelease_channel: "{channel}"\n'
-
-        if auto_pull is not None:
-            val = "true" if auto_pull else "false"
-            if re.search(r"schedule_auto_pull:\s*(true|false)", content, re.IGNORECASE):
-                content = re.sub(
-                    r"schedule_auto_pull:\s*(true|false)",
-                    f"schedule_auto_pull: {val}",
-                    content,
-                    flags=re.IGNORECASE,
-                )
-            else:
-                content += f"\nschedule_auto_pull: {val}\n"
-
-        if rerun_playbook is not None:
-            val = "true" if rerun_playbook else "false"
-            if re.search(r"schedule_rerun_playbook:\s*(true|false)", content, re.IGNORECASE):
-                content = re.sub(
-                    r"schedule_rerun_playbook:\s*(true|false)",
-                    f"schedule_rerun_playbook: {val}",
-                    content,
-                    flags=re.IGNORECASE,
-                )
-            else:
-                content += f"\nschedule_rerun_playbook: {val}\n"
-
-        with open(target_file, "w", encoding="utf-8") as f:
-            f.write(content)
-
-    # If operating in global installed mode (no custom vars_file), update active_channel pointer
-    # and ensure the target channel's isolated directory exists.
+    # In global installed mode, make sure the target channel's isolated directory exists first
     if vars_file is None and channel is not None and is_global_environment():
-        ch_dir = ensure_channel_directory(channel, source_dir=WORKSPACE_DIR)
-        ch_vars = os.path.join(ch_dir, "group_vars", "all.yml")
-        if os.path.exists(ch_vars) and os.path.abspath(ch_vars) != os.path.abspath(target_file):
-            update_channel_settings(
-                channel=channel,
-                auto_pull=auto_pull,
-                rerun_playbook=rerun_playbook,
-                vars_file=ch_vars,
-            )
+        ensure_channel_directory(channel, source_dir=WORKSPACE_DIR)
+
+    user_settings.save(
+        {
+            "release_channel": channel,
+            "schedule_auto_pull": None if auto_pull is None else bool(auto_pull),
+            "schedule_rerun_playbook": None if rerun_playbook is None else bool(rerun_playbook),
+        },
+        vars_file,
+    )
+
+    if vars_file is None and channel is not None and is_global_environment():
         active_file = get_active_channel_file()
         os.makedirs(os.path.dirname(active_file), exist_ok=True)
         with open(active_file, "w", encoding="utf-8") as f:
             f.write(f"{channel}\n")
 
-    return get_channel_settings(vars_file=target_file)
+    return get_channel_settings(vars_file=vars_file)
 
 
 def fetch_channels_manifest(manifest_url=None, timeout=5):
@@ -216,7 +159,7 @@ def fetch_channels_manifest(manifest_url=None, timeout=5):
         "schema_version": 1,
         "_source": "builtin_default",
         "channels": {
-            "stable": {"tag": "v1.0.0", "description": "Stable release channel"},
+            "stable": {"tag": "v1.1.0", "description": "Stable release channel"},
             "test": {"tag": "v1.1.0-rc.1", "description": "Test release channel"},
             "edge": {"tag": "v1.1.0-edge", "description": "Edge release channel"},
         },
@@ -272,6 +215,22 @@ def get_current_git_info(repo_dir=None):
     return info
 
 
+def _last_line(text):
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    return lines[-1] if lines else "unknown error"
+
+
+def get_changed_files(repo_dir):
+    """Tracked files with local changes. Untracked files don't block a checkout."""
+    res = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=no"],
+        cwd=repo_dir, capture_output=True, text=True, timeout=15,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(_last_line(res.stderr))
+    return [ln[3:] for ln in res.stdout.splitlines() if ln.strip()]
+
+
 def get_channel_status(vars_file=None):
     """Return comprehensive status for the active channel, available channels, environment, and git state."""
     settings = get_channel_settings(vars_file=vars_file)
@@ -317,6 +276,7 @@ def sync_channel(channel=None, rerun_playbook=False, dry_run=False, vars_file=No
 
     steps = []
     synced = False
+    error = None
 
     if dry_run:
         steps.append(
@@ -326,14 +286,24 @@ def sync_channel(channel=None, rerun_playbook=False, dry_run=False, vars_file=No
         synced = True
     else:
         try:
+            # Older versions saved settings into the tracked all.yml, which blocks every update
+            if vars_file is None and is_global_environment():
+                migrated = user_settings.migrate_checkout(target_dir)
+                if migrated:
+                    names = ", ".join(sorted(migrated["moved"])) or "nothing to keep"
+                    steps.append(f"Moved your settings to {user_settings.settings_path()} ({names}); "
+                                 f"old file kept at {migrated['kept']}")
+
             fetch_res = subprocess.run(
                 ["git", "fetch", "--tags", "--quiet"],
                 cwd=target_dir,
                 capture_output=True,
                 text=True,
-                timeout=20,
+                timeout=60,
             )
             steps.append(f"git fetch --tags (rc={fetch_res.returncode})")
+            if fetch_res.returncode != 0:
+                error = f"Could not fetch updates: {_last_line(fetch_res.stderr)}"
 
             # Check if target_tag exists in git tags
             tag_check = subprocess.run(
@@ -343,19 +313,27 @@ def sync_channel(channel=None, rerun_playbook=False, dry_run=False, vars_file=No
                 text=True,
                 timeout=5,
             )
-            if tag_check.returncode == 0:
-                if status["git"]["dirty"]:
-                    steps.append(f"Workspace has uncommitted changes; skipping checkout of tag '{target_tag}'.")
+            if error:
+                pass
+            elif tag_check.returncode == 0:
+                changed = get_changed_files(target_dir)
+                if changed:
+                    shown = ", ".join(changed[:3]) + (f" and {len(changed) - 3} more" if len(changed) > 3 else "")
+                    error = (f"Not updated to '{target_tag}': {target_dir} has local changes ({shown}). "
+                             f"Commit or discard them there, then sync again.")
+                    steps.append(error)
                 else:
                     co_res = subprocess.run(
-                        ["git", "checkout", target_tag],
+                        ["git", "checkout", "--quiet", target_tag],
                         cwd=target_dir,
                         capture_output=True,
                         text=True,
-                        timeout=10,
+                        timeout=30,
                     )
                     synced = co_res.returncode == 0
                     steps.append(f"Checked out tag '{target_tag}' (rc={co_res.returncode})")
+                    if not synced:
+                        error = f"Could not check out '{target_tag}': {_last_line(co_res.stderr)}"
             else:
                 # Fallback to git pull --ff-only on current branch if tag is not yet pushed
                 pull_res = subprocess.run(
@@ -363,12 +341,15 @@ def sync_channel(channel=None, rerun_playbook=False, dry_run=False, vars_file=No
                     cwd=target_dir,
                     capture_output=True,
                     text=True,
-                    timeout=20,
+                    timeout=60,
                 )
                 synced = pull_res.returncode == 0
                 steps.append(f"Tag '{target_tag}' not found locally; ran git pull --ff-only (rc={pull_res.returncode})")
+                if not synced:
+                    error = f"Tag '{target_tag}' not found and git pull failed: {_last_line(pull_res.stderr)}"
         except Exception as e:
-            steps.append(f"Git sync warning: {e}")
+            error = f"Git sync failed: {e}"
+            steps.append(error)
 
     playbook_run = None
     if rerun_playbook:
@@ -387,6 +368,7 @@ def sync_channel(channel=None, rerun_playbook=False, dry_run=False, vars_file=No
         "target_tag": target_tag,
         "workspace_dir": target_dir,
         "synced": synced,
+        "error": error,
         "steps": steps,
         "playbook_run": playbook_run,
     }
