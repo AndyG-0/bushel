@@ -85,7 +85,7 @@ SECRET_PATTERNS = [
         "Personal Email Address",
         # Placeholder/noreply domains are allowed
         re.compile(
-            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9][A-Za-z0-9._%+-]*@(?!(?:[A-Za-z0-9-]+\.)*(?:example\.(?:com|org|net)|example|users\.noreply\.github\.com|anthropic\.com)\b)"
+            r"(?<![A-Za-z0-9._%+-])(?!noreply@github\.com(?![\w-]|\.\w))[A-Za-z0-9][A-Za-z0-9._%+-]*@(?!(?:[A-Za-z0-9-]+\.)*(?:example\.(?:com|org|net)|example|users\.noreply\.github\.com|anthropic\.com)\b)"
             r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"
         ),
     ),

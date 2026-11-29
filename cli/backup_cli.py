@@ -340,6 +340,7 @@ def cmd_backup_workspaces(args):
         print(f"Respect .gitignore: {'on' if w['respect_gitignore'] else 'off'}")
         print(f"Per-folder ignore : {w['ignore_file']}")
         print(f"Dependency list   : {bc.get_excludes_path()}")
+        print(f"\n.gitignore (on = Yes, off = No): {bc.GITIGNORE_HELP}")
 
     _h("emit")(args, ws, human=human)
     return _h("EXIT_OK")
@@ -720,7 +721,8 @@ def register(subparsers, common, helpers):
     p.add_argument("ids", nargs="*", help="Category IDs or 'all'")
 
     p = add("workspaces", "Workspace roots, .gitignore toggle and per-folder ignore file", cmd_backup_workspaces)
-    p.add_argument("--gitignore", choices=["on", "off"], help="Honor .gitignore inside git repositories")
+    p.add_argument("--gitignore", choices=["on", "off"], 
+                   help="Honor .gitignore inside git repositories (on = Yes, off = No). " + bc.GITIGNORE_HELP)
     p.add_argument("--ignore-file", metavar="NAME", help="Per-folder ignore file name (default .bushelignore)")
     p.add_argument("--add-root", action="append", metavar="PATH")
     p.add_argument("--remove-root", action="append", metavar="PATH")

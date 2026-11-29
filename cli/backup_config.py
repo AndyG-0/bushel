@@ -30,7 +30,12 @@ PHOTOS_MODES = ("include", "skip")
 PHOTOS_SUFFIX = ".photoslibrary"
 PHOTOS_HELP = ("include backs up the Photos library as it is on this Mac. skip leaves it out: choose it only if "
                "your photos are fully synced to iCloud Photos or copied elsewhere. iCloud is sync, not a backup.")
-VALID_PRIORITIES = ("auto", "normal", "low")
+GITIGNORE_HELP = ("Yes skips files git ignores, such as local databases, uploads and logs; git can't bring those back. "
+                  "Secret files such as .env are still backed up, encrypted, if the secrets category is on and a "
+                  "passphrase is set. No backs up the ignored files too and can be much larger. Dependency folders "
+                  "(node_modules, .venv, ...) in backup-excludes are skipped either way. Use .bushelignore to leave "
+                  "out more.")
+VALID_PRIORITIES =("auto", "normal", "low")
 VALID_DEST_TYPES = ("smb", "folder")
 VALID_PROFILES = ("full", "essentials")
 CATEGORY_IDS = ("inventory", "dotfiles", "app_configs", "secrets", "user_data", "workspaces", "shell_history")
@@ -445,7 +450,9 @@ SECTION_DOCS = {
         "# Smart code backup: folders listed in backup-excludes are skipped, plus",
         "# anything matched by a `.bushelignore` file. With respect_gitignore, files",
         "# ignored by git are skipped inside repositories (secrets such as .env are",
-        "# still captured, but only inside the encrypted secrets bundle).",
+        "# still captured, but only inside the encrypted secrets bundle). Other ignored",
+        "# files, such as local databases and uploads, are NOT backed up and git can't",
+        "# bring them back.",
     ],
     "secrets": [
         "# Secrets are packed into an AES-256 encrypted disk image at each destination.",

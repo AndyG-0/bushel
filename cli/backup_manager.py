@@ -241,7 +241,8 @@ class Walker:
       2. dependency excludes (relative to the walked item; unanchored = any depth)
       3. ``.bushelignore`` in the walked folder and every subfolder
       4. git ignore rules inside repositories found at/under the item (optional)
-    Secret-looking files skip layer 4 and are routed to the secrets bundle.
+    Secret-looking files skip layer 4 and are routed to the secrets bundle, so folders
+    that only layer 4 excludes are still searched, for secret files and nothing else.
     """
 
     def __init__(self, cfg, use_dependency_excludes=True, use_gitignore=True, route_secrets=True,
@@ -285,7 +286,11 @@ class Walker:
         """Yield Entries for item_abs (a file or folder). rel = dest_prefix/<relative path>."""
         prefix = home_rel(item_abs) if dest_prefix is None else dest_prefix
 
+        secrets_only = set()  # git-ignored folders, walked just for secret files
+
         def problem(path, err):
+            if path in secrets_only or os.path.dirname(path) in secrets_only:
+                return  # git-ignored: an unreadable folder here doesn't make the backup incomplete
             rel = os.path.relpath(path, item_abs)
             note_problem(self.problems, path, prefix if rel == "." else os.path.join(prefix, rel), err)
 
@@ -317,11 +322,15 @@ class Walker:
                 item_abs, topdown=True, followlinks=False,
                 onerror=lambda err: problem(err.filename or item_abs, err)):
             rules = list(dir_rules.pop(dirpath, base_rules))
+            only_secrets = dirpath in secrets_only
+            if only_secrets and "pyvenv.cfg" in filenames:
+                dirnames[:] = []  # a virtualenv under another name: its CA bundles look like secrets
+                continue
             rel_dir = os.path.relpath(dirpath, item_abs)
             rel_dir = "" if rel_dir == "." else rel_dir
             if self.ignore_name in filenames:
                 rules.append(RuleSet.from_file(os.path.join(dirpath, self.ignore_name), base=rel_dir))
-            if self.use_gitignore and (".git" in dirnames or ".git" in filenames):
+            if self.use_gitignore and not only_secrets and (".git" in dirnames or ".git" in filenames):
                 repos[dirpath] = git_ignored_paths(dirpath)
 
             def git_ignored(abs_path, is_dir):
@@ -350,6 +359,8 @@ class Walker:
                 except OSError as err:
                     problem(ap, err)
                     continue
+                if only_secrets and (dn == ".git" or stat.S_ISLNK(dst.st_mode)):
+                    continue
                 if stat.S_ISLNK(dst.st_mode):
                     # symlinked dir: record the link itself, never follow
                     if not (is_ignored(rules, rel, True) or self._home_excluded(ap, True)):
@@ -358,8 +369,12 @@ class Walker:
                             yield e
                     continue
                 if (is_ignored(rules, rel, True) or self._home_excluded(ap, True)
-                        or os.path.realpath(ap) in self.skip_abs or git_ignored(ap, True)):
+                        or os.path.realpath(ap) in self.skip_abs):
                     continue
+                if only_secrets or git_ignored(ap, True):
+                    if not self.route_secrets:
+                        continue
+                    secrets_only.add(ap)
                 keep.append(dn)
                 dir_rules[ap] = rules
             dirnames[:] = keep
@@ -377,7 +392,7 @@ class Walker:
                 if self.route_secrets and stat.S_ISREG(fst.st_mode) and self.is_secret_name(fn):
                     self._add_secret(ap, fst)
                     continue
-                if git_ignored(ap, False):
+                if only_secrets or git_ignored(ap, False):
                     continue
                 e = _entry_for(ap, fst, os.path.join(prefix, rel))
                 if e:

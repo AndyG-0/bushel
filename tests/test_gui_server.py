@@ -291,6 +291,7 @@ class TestGUIBackupAPI(unittest.TestCase):
         for key in ("status", "config", "categories", "excludes", "frequencies"):
             self.assertIn(key, data)
         self.assertIn("node_modules/", data["excludes"])
+        self.assertIn(".env", data["gitignore_help"])
         self.assertIn("setup", data)
         with urllib.request.urlopen(f"{self.base_url}/", timeout=5) as resp:
             html = resp.read().decode("utf-8")

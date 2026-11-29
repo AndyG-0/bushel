@@ -64,12 +64,15 @@ class TestSecurityPrecommit(unittest.TestCase):
             return {f["rule"] for f in scan_text_content(text, "doc.md", denylist=[])}
 
         self.assertTrue(rules("contact " + "jane.doe" + "@" + "gmail.com"))
+        self.assertTrue(rules("jane" + "@" + "github.com"))
+        self.assertTrue(rules("noreply" + "@" + "github.com.evil.test"))
         self.assertTrue(rules("server at " + "192.168." + "1.20"))
         self.assertTrue(rules("ssh " + "janes-mbp" + ".local"))
         self.assertTrue(rules("smb://" + "synology-ds" + "/share"))
         # Placeholders stay allowed
         for ok in ("user@example.com", "smb://nas.example/backup/Bushel", "smb://<host>/<share>",
-                   "smb://host/share/Bushel", "cp .env.local .env", "noreply@anthropic.com"):
+                   "smb://host/share/Bushel", "cp .env.local .env", "noreply@anthropic.com",
+                   "noreply@github.com"):
             self.assertEqual(rules(ok), set(), ok)
 
     def test_denylist_terms_detected(self):

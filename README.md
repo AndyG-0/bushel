@@ -210,9 +210,9 @@ Bushel backs up **what can't be reinstalled** and records **what can**, so a new
 
 **Smart workspace backup** (each switch can be toggled with `bushel backup workspaces`):
 - Dependency folders from `backup-excludes` are skipped.
-- Each repository's `.gitignore` is honored (`--gitignore on|off`).
+- Each repository's `.gitignore` is honored (`--gitignore on|off`). On leaves out ignored data such as local databases, uploads and logs, which git can't bring back. Off includes it and can be much larger; use a `.bushelignore` for the bulky parts. Dependency folders are skipped either way.
 - A per-folder ignore file (default `.bushelignore`, gitignore syntax) works in **any** backed-up folder.
-- `.env` files are routed into the encrypted secrets bundle, never copied in plain text.
+- `.env` files and other names in `secrets.file_patterns` are routed into the encrypted secrets bundle, never copied in plain text, even when git ignores them or their folder. This needs the `secrets` category on and a passphrase set; otherwise they aren't backed up at all. Folders skipped by `backup-excludes` or `.bushelignore` are not searched.
 
 **Destinations:** use as many as you like. Each one has a profile: `full`, or `essentials` (configs, secrets and inventory only).
 ```bash
