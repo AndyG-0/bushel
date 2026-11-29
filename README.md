@@ -1,6 +1,9 @@
 # 🍎 Bushel — macOS Blueprint Setup, Maintenance, Channel-Aware CLI & GUI Suite
 
 [![CI](https://github.com/AndyG-0/bushel/actions/workflows/ci.yml/badge.svg)](https://github.com/AndyG-0/bushel/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**Docs:** [Restoring a backup](docs/RESTORE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 A full-lifecycle **macOS provisioning, maintenance, and disk reclamation suite** featuring a **Unified Utility CLI**, **Local Web/Desktop GUI**, and **Interactive Terminal UI (TUI)** with 100% feature parity.
 
@@ -183,7 +186,7 @@ Bushel backs up **what can't be reinstalled** and records **what can**, so a new
 
 | Category | What's saved | How it comes back |
 |---|---|---|
-| `inventory` | Brewfile (brews, casks, Mac App Store, VS Code), pipx/uv/npm globals, LaunchAgents, crontab, a **manual apps** report | Reinstalled (`brew bundle`, `code --install-extension`, …) |
+| `inventory` | Brewfile (brews, casks, Mac App Store, VS Code), pipx/uv/npm globals, LaunchAgents, crontab, Bushel's own backup settings, a **manual apps** report | Reinstalled (`brew bundle`, `code --install-extension`, …) |
 | `dotfiles` | Shell, git, vim and similar configs | Copied back |
 | `app_configs` | App settings only (VS Code user settings, terminal, CLI tools, preference domains), never caches | Copied back / `defaults import` |
 | `secrets` | SSH & GPG keys, cloud credentials, `.env` files, in an **AES-256 encrypted disk image** | Unlocked with your passphrase; permissions restored |
@@ -237,6 +240,8 @@ Each destination holds `<machine>/current/` (a mirror), `<machine>/changed/<date
 The same features are in the GUI (**💾 Backup & Restore** tab, plus an Overview card) and the TUI (screen **[7]**).
 
 ### 🔁 Migrating to a New Mac
+The full guide, including options, single files, older versions and interrupted restores, is in **[docs/RESTORE.md](docs/RESTORE.md)**.
+
 On the **old** Mac:
 1. `bushel backup audit`: commit and push dirty/unpushed repos (or accept them), and note the manual apps.
 2. Make sure you have the secrets passphrase in your password manager.

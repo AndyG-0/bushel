@@ -316,6 +316,50 @@ class TestRestore(Sandbox):
             again = rm.restore(cfg, src, categories=["dotfiles", "workspaces"], install_software=False)
             self.assertEqual(again["steps"]["workspaces"]["created"], 0)  # idempotent
 
+    def test_permissions_survive_restore(self):
+        write(f"{self.home}/.zsh_history", "ls\n", 0o600)
+        write(f"{self.home}/.zshrc", "x\n", 0o640)
+        cfg = self.config()
+        bm.run_backup(cfg, categories=["dotfiles", "shell_history"])
+        meta = f"{self.dest}/testmac/current/shell_history/{bm.META_FILE}"
+        # what SMB does: every file looks the same at the destination
+        for root, _, names in os.walk(f"{self.dest}/testmac/current"):
+            for n in names:
+                os.chmod(os.path.join(root, n), 0o644)
+        for old_backup in (False, True):
+            new_home = os.path.join(self.tmp, f"home-{old_backup}")
+            os.makedirs(new_home)
+            if old_backup:
+                data = json.loads(read(meta))
+                data.pop("modes")
+                write(meta, json.dumps(data))
+            with mock.patch.dict(os.environ, {"HOME": new_home}):
+                rm.restore(cfg, rm.resolve_source(cfg, self.dest), categories=["dotfiles", "shell_history"])
+            self.assertEqual(os.stat(f"{new_home}/.zsh_history").st_mode & 0o777, 0o600)
+            self.assertEqual(os.stat(f"{new_home}/.zshrc").st_mode & 0o777, 0o640)
+
+    def test_bushel_settings_round_trip(self):
+        cfg = self.config()
+        out = os.path.join(self.tmp, "settings")
+        toml = read(bc.get_config_path())
+        url = "smb://{}nas.example/share"  # made-up host and passwords
+        write(bc.get_config_path(), toml + f"\n# {url.format('me:hunter2@')} and {url.format('me:p@ss@')}\n")
+        bm.copy_bushel_settings(out)
+        saved = read(f"{out}/{bc.CONFIG_FILENAME}")
+        self.assertNotIn("hunter2", saved)
+        self.assertNotIn("p@ss", saved)
+        self.assertIn(url.format('me@'), saved)
+        with mock.patch.dict(os.environ, {"BUSHEL_CONFIG_DIR": os.path.join(self.tmp, "fresh")}):
+            bc.load_config()  # a new Mac: default settings, no destinations
+            rm.restore_settings(out, False, rm._new_stats(), [])
+            self.assertEqual(bc.load_config()["destinations"][0]["name"], "local")
+        write(bc.get_config_path(), toml)
+        checklist = []
+        rm.restore_settings(out, False, rm._new_stats(), checklist)
+        self.assertEqual(read(bc.get_config_path()), toml)  # already configured: left alone
+        self.assertTrue(os.path.exists(bc.get_config_path() + ".from-backup"))
+        self.assertEqual(len(checklist), 1)
+
     def test_sandbox_never_imports_preferences(self):
         with mock.patch.object(rm, "real_home", return_value=False), mock.patch.object(bm, "_run") as run:
             plist = os.path.join(self.tmp, "_preferences", "com.example.app.plist")

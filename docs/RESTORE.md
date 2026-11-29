@@ -1,0 +1,54 @@
+# Restoring from a Bushel backup
+
+## What you need
+- The backup destination: a NAS, a drive, or a synced cloud folder.
+- The **secrets passphrase**. Without it the encrypted bundle (SSH and GPG keys, cloud credentials, `.env` files) can't be opened by anyone.
+- Bushel, from the one-line bootstrap in the [README](../README.md#-getting-started-end-users), or from a copy of this repository: `./scripts/bootstrap.sh`.
+
+Before erasing the old Mac, `bushel backup run` and `bushel backup verify` must both succeed. `verify` doesn't open the secrets bundle, so keep the old Mac until you have restored the secrets somewhere.
+
+## Steps on the new Mac
+1. Install Bushel, then run `bushel setup`.
+2. Sign in to the App Store, so App Store apps can install.
+3. See what is there: `bushel restore list --from smb://<host>/<share>/<folder>`. `--from` also takes a folder path or a configured destination name. If macOS asks to allow access to a network volume, choose **Allow**.
+4. Preview: add `--dry-run` to `bushel restore --from <source>`. Nothing is changed.
+5. Restore: `bushel restore --from <source>`, and enter the passphrase when asked.
+6. Work through the printed checklist.
+7. Only when the restore is complete, run `bushel backup setup`. A backup made earlier would mirror a half-restored Mac; files missing from it would move to `changed/` and be deleted after the retention period.
+
+The GUI (**💾 Backup & Restore**) and the TUI (screen **[7]**) offer the same restore.
+
+## Order and behavior
+Order: `inventory` (software), `dotfiles`, `app_configs`, `shell_history`, `secrets`, `workspaces`, `user_data`.
+
+- A file that already matches is skipped, so after an interruption just run the same command again.
+- A file that differs is kept as `<name>.bushel-pre-restore` (unless you pass `--overwrite`).
+- File permissions are restored. Backups made by older versions didn't record them, so only shell history and secrets come back private.
+- Folder permissions are not recorded, except for private folders such as `.ssh`.
+- Photos libraries are placed beside any existing one as `<name> (Bushel restore).photoslibrary`, never merged. Open it by holding Option while starting Photos. Music and TV libraries are restored in place.
+- Bushel's own settings (`backup.toml`, `backup-excludes`) are restored with the inventory. If backups are already configured on this Mac, they are saved as `backup.toml.from-backup` instead. The schedule is never turned on.
+
+## Options
+| Option | Effect |
+|---|---|
+| `--category ID` | Restore only this category (repeatable) |
+| `--machine ID` | Choose a machine when the destination holds several |
+| `--no-install` | Don't reinstall software |
+| `--no-secrets` | Skip the encrypted bundle (restore it later with `--category secrets`) |
+| `--passphrase-stdin` | Read the passphrase from standard input |
+| `--overwrite` | Don't keep `*.bushel-pre-restore` copies |
+
+## One file, or an older version
+The backup is plain files, so you can copy them by hand:
+- Latest: `<destination>/<machine>/current/<category>/<path from your home folder>`
+- Replaced or deleted: `<destination>/<machine>/changed/<date-time>/…`, kept for `keep_changed_days` (30 by default).
+
+## The secrets bundle by hand
+`<destination>/<machine>/secrets/*.dmg` is a standard encrypted disk image. Open it in Finder with the passphrase; files are under `home/`.
+
+## Not automatic
+- Apps that Homebrew and the App Store don't provide: see `manual` in `inventory/applications.json`.
+- Sign-ins and licenses.
+- Your crontab, and loading restored LaunchAgents: the checklist prints the commands.
+- Dependencies in workspaces (`node_modules`, `.venv` and so on): reinstall them.
+- Photos whose originals are only in iCloud: they come from iCloud, not from this backup.

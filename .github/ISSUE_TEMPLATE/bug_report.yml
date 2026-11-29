@@ -1,0 +1,33 @@
+name: Bug report
+description: Something doesn't work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Remove host names, share names, user names, paths and secrets before posting.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: dropdown
+    id: interface
+    attributes:
+      label: Interface
+      options: [CLI, TUI, GUI, Scheduled run, Bootstrap]
+  - type: input
+    id: version
+    attributes:
+      label: macOS version and Bushel version or commit
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output
+      render: text

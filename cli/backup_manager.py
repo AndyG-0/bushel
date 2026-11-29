@@ -45,6 +45,7 @@ from state_manager import get_default_state_dir
 
 FORMAT_VERSION = 1
 META_FILE = ".bushel-meta.json"
+SETTINGS_DIR = "bushel-settings"  # inside the inventory: Bushel's own backup.toml & backup-excludes
 PARTIAL_SUFFIX = ".bushel-partial"
 STAMP_FMT = "%Y%m%d-%H%M%S"
 MTIME_TOLERANCE = 2.0
@@ -530,7 +531,26 @@ def generate_inventory(out_dir):
         shutil.copy2(p, la_dst)
     if os.path.isdir(la_dst):
         produced.append("LaunchAgents/")
+    if copy_bushel_settings(os.path.join(out_dir, SETTINGS_DIR)):
+        produced.append(SETTINGS_DIR + "/")
     return {"files": produced, "failed": missing, "manual_apps": [a["name"] for a in report["manual"]]}
+
+
+def copy_bushel_settings(out_dir):
+    """Save Bushel's own backup settings. A password typed into an smb:// URL is never copied."""
+    done = []
+    for path in (bc.get_config_path(), bc.get_excludes_path()):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            continue
+        os.makedirs(out_dir, exist_ok=True)
+        text = re.sub(r"(smb://[^:@/\s\"']*):[^/\s\"']*@", r"\1@", text)
+        with open(os.path.join(out_dir, os.path.basename(path)), "w", encoding="utf-8") as f:
+            f.write(text)
+        done.append(os.path.basename(path))
+    return done
 
 
 def _plist_has_keys(path):
@@ -968,11 +988,13 @@ def sync_entries(entries, dest_dir, archive_dir=None, dry_run=False, delete=True
             say(f"   … {i}/{len(todo)} files")
             last = time.time()
 
-    # 3) metadata that not every filesystem keeps (symlinks, executable bits)
+    # 3) metadata that not every filesystem keeps (symlinks, permissions)
     meta = {
         "format": FORMAT_VERSION,
         "symlinks": links,
         "executables": sorted(e.rel for e in files if e.mode & 0o111),
+        "modes": {e.rel: oct(m) for e in files
+                  for m in (stat.S_IMODE(e.mode) & 0o777,) if m not in (0o644, 0o755)},
     }
     try:
         os.makedirs(dest_dir, exist_ok=True)

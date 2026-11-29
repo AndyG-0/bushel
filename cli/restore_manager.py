@@ -146,6 +146,9 @@ def place_file(src, target, mode, dry_run, overwrite, stats, private=False):
     else:
         os.makedirs(os.path.dirname(target), exist_ok=True)
     tmp = target + bm.PARTIAL_SUFFIX
+    if os.path.lexists(tmp):
+        os.remove(tmp)
+    os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))  # private until the final mode is set
     shutil.copyfile(src, tmp)
     os.chmod(tmp, mode)
     st = os.stat(src)
@@ -215,6 +218,20 @@ def restore_tree(cat_dir, dry_run=False, overwrite=False, progress=None, handle_
     except (OSError, ValueError):
         pass
     execs = set(meta.get("executables", []))
+    modes = meta.get("modes")
+    if not isinstance(modes, dict):
+        modes = {}
+
+    def mode_for(rel):
+        try:
+            mode = int(modes[rel], 8) & 0o777
+            return mode | 0o400  # always readable by its owner
+        except (KeyError, TypeError, ValueError):
+            pass
+        if os.path.basename(cat_dir.rstrip(os.sep)) == "shell_history":
+            return 0o600  # backups made before permissions were recorded
+        return 0o755 if rel in execs else 0o644
+
     libs = LibraryRestore(dry_run, stats)
     for dirpath, dirnames, filenames in os.walk(cat_dir):
         rel_dir = os.path.relpath(dirpath, cat_dir)
@@ -239,7 +256,7 @@ def restore_tree(cat_dir, dry_run=False, overwrite=False, progress=None, handle_
                 stats["notes"].append(f"not writable, skipped: {target}")
                 continue
             try:
-                place_file(src, target, 0o755 if rel in execs else 0o644, dry_run, overwrite, stats)
+                place_file(src, target, mode_for(rel), dry_run, overwrite, stats)
             except OSError as e:
                 _fail(stats, f"{rel}: {e}")
     for rel, link in (meta.get("symlinks") or {}).items():
@@ -284,6 +301,30 @@ def _read(path):
             return f.read()
     except OSError:
         return ""
+
+
+def restore_settings(src_dir, dry_run, stats, checklist):
+    """Bring back Bushel's own settings, unless backups are already configured on this Mac."""
+    src = os.path.join(src_dir, bc.CONFIG_FILENAME)
+    if not os.path.isfile(src):
+        return
+    target = bc.get_config_path()
+    try:
+        configured = bool(os.path.exists(target) and bc.load_config(create=False)["destinations"])
+    except bc.ConfigError:
+        configured = True  # unreadable: leave it for the user
+    if configured and not _same(src, target):
+        target += ".from-backup"
+        checklist.append(f"This Mac already has backup settings; the old Mac's are in {target}")
+    try:
+        place_file(src, target, 0o600, dry_run, False, stats)
+        excludes = os.path.join(src_dir, bc.EXCLUDES_FILENAME)
+        if not configured and os.path.isfile(excludes):
+            place_file(excludes, bc.get_excludes_path(), 0o644, dry_run, False, stats)
+    except OSError as e:
+        _fail(stats, f"Bushel settings: {e}")
+        return
+    stats["notes"].append("Bushel's backup settings (the schedule is not turned on)")
 
 
 def restore_inventory(inv_dir, dry_run, install_software, say, checklist):
@@ -348,6 +389,8 @@ def restore_inventory(inv_dir, dry_run, install_software, say, checklist):
                 stats["installed"].append(f"npm:{','.join(deps)}")
         elif deps:
             stats["notes"].append(f"npm -g: {', '.join(deps)}")
+
+    restore_settings(os.path.join(inv_dir, bm.SETTINGS_DIR), dry_run, stats, checklist)
 
     la_dir = os.path.join(inv_dir, "LaunchAgents")
     if os.path.isdir(la_dir):
@@ -480,7 +523,7 @@ DEFAULT_CHECKLIST = [
     "Sign in: App Store, iCloud, and your apps (browsers, chat, VPN, Office/OneDrive, AI tools)",
     "GitHub CLI: gh auth status (gh auth login if needed)",
     "Workspaces: git fetch --all in active repos and check `git status`",
-    "Turn on backups for this Mac: bushel backup dest add … && bushel backup schedule install",
+    "When the restore is complete, turn on backups for this Mac: bushel backup setup",
 ]
 
 

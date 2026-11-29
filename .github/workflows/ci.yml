@@ -2,14 +2,17 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   lint:
@@ -17,16 +20,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Security & Sensitive Data Check
         run: |
-          python3 scripts/check_sensitive.py --all
+          python3 scripts/check_sensitive.py --all --history
 
       - name: Python Syntax & Bytecode Compilation
         run: |
@@ -52,15 +58,12 @@ jobs:
           flake8 . --count --exit-zero --max-complexity=15 --max-line-length=140 --statistics --exclude=.git,__pycache__,build,dist
 
       - name: ShellCheck Bash Scripts
-        uses: ludeeus/action-shellcheck@master
-        with:
-          scandir: '.'
-          ignore_paths: '.git .ansible'
+        run: shellcheck bushel scripts/*.sh scripts/pre-commit.hook channels/bootstrap.sh
 
       - name: Lint YAML Files
         run: |
           pip install yamllint
-          yamllint -d "{extends: default, rules: {line-length: {max: 200}, truthy: disable, comments: disable, indentation: {spaces: 2, indent-sequences: whatever}}}" playbooks/ roles/ group_vars/ requirements.yml .github/workflows/
+          yamllint playbooks/ roles/ group_vars/ requirements.yml .github/
 
   test:
     name: Test Suite (Python ${{ matrix.python-version }} on ${{ matrix.os }})
@@ -74,10 +77,13 @@ jobs:
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 

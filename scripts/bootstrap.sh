@@ -104,7 +104,8 @@ if [[ "$SKIP_DEPS" == "false" ]]; then
         brew install git
     fi
 
-    if ! command -v python3 &>/dev/null; then
+    # Apple's Command Line Tools ship an older Python; Bushel needs 3.11 or newer
+    if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' &>/dev/null; then
         echo "🐍 Installing Python via Homebrew..."
         brew install python
     fi

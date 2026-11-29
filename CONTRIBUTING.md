@@ -229,3 +229,8 @@ bushel tui
 **What to verify in the TUI:**
 - Main menu displays live status parity (`Mode`, `Channel`, `Last Run`, `Disk`, `Daily Automation`, `Brew Auto-Update`) and shortcuts `[1-7]`, `[M]` (Manual Playbook Run), `[S]` (Scheduler), `[R]` (HTML Report), `[G]` (Launch GUI).
 - All 7 modules (`[1]` Upgrades, `[2]` Storage, `[3]` Core Blueprint, `[4]` Optional Catalog, `[5]` Channels/Brew/Schedule, `[6]` Logs & Manual Run, `[7]` Backup & Restore) stay synchronized with CLI and GUI state; playbook runs go through `execute_playbook()`.
+
+---
+
+## 📄 License
+Contributions are released under the [MIT License](LICENSE). Please follow the [Code of Conduct](CODE_OF_CONDUCT.md), and report vulnerabilities as described in [SECURITY.md](SECURITY.md).

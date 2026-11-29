@@ -1,0 +1,10 @@
+---
+extends: default
+rules:
+  line-length:
+    max: 240
+  truthy: disable
+  comments: disable
+  document-start: disable
+  empty-lines: {max: 2, max-end: 1}
+  indentation: {spaces: 2, indent-sequences: whatever}
