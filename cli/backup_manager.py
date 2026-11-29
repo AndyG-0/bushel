@@ -952,10 +952,12 @@ def sync_entries(entries, dest_dir, archive_dir=None, dry_run=False, delete=True
                 os.chmod(tmp, stat.S_IMODE(e.mode))
             except OSError:
                 pass
-            os.utime(tmp, (time.time(), e.mtime))
             if os.path.lexists(dst):
                 _archive(dst, dest_dir, archive_dir)
             os.replace(tmp, dst)
+            # After the rename: some SMB servers reset the modified time when a file is renamed,
+            # and without it every later run would copy the file again.
+            os.utime(dst, (time.time(), e.mtime))
         except OSError as ex:
             fail(f"copy {e.rel}: {ex}")
             try:

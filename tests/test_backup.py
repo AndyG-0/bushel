@@ -594,6 +594,19 @@ class TestUnreadableAndPriority(Sandbox):
         rm.restore(self.cfg, self.cfg["destinations"][0], categories=["user_data"])
         self.assertEqual(read(f"{out}/database/Photos.sqlite"), "in use")
 
+    def test_incremental_when_rename_resets_mtime(self):
+        real = os.replace
+
+        def smb_like(a, b):
+            real(a, b)
+            os.utime(b)  # some SMB servers do this
+
+        os.utime(f"{self.lib}/a.jpg", (1e9, 1e9))
+        with mock.patch.object(bm.os, "replace", smb_like):
+            bm.run_backup(self.cfg)
+            r = bm.run_backup(self.cfg)
+        self.assertEqual(r["destinations"][0]["categories"]["user_data"]["copied"], 0)
+
     def test_priority_choice(self):
         w = bm.wants_low_priority
         self.assertFalse(w("low", False, False))            # manual
