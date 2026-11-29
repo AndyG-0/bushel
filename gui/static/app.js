@@ -840,6 +840,7 @@ function renderBackupTab() {
   document.getElementById("bk-ws-ignorefile").value = ws.ignore_file || "";
   document.getElementById("bk-photos").value = data.photos_library || "include";
   document.getElementById("bk-photos-help").textContent = data.photos_help || "";
+  document.getElementById("bk-ws-gitignore-help").textContent = data.gitignore_help || "";
   document.getElementById("bk-excludes").value = (data.excludes || []).join("\n");
 
   renderSetupChecklist(data.setup);
@@ -1070,6 +1071,7 @@ function wizardSeed(data) {
     .join("");
   document.getElementById("wz-photos").value = data.photos_library || "include";
   document.getElementById("wz-photos-help").textContent = data.photos_help || "";
+  document.getElementById("wz-ws-gitignore-help").textContent = data.gitignore_help || "";
   document.getElementById("wz-ws-roots").value = (cfg.workspaces.roots || []).join("\n");
   document.getElementById("wz-ws-gitignore").checked = !!cfg.workspaces.respect_gitignore;
   const sch = cfg.schedule;

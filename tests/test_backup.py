@@ -175,6 +175,34 @@ class TestSelectionAndMirror(Sandbox):
         self.assertIn(".ssh/id_ed25519", sec)
         self.assertEqual({e.rel for e in plan["categories"]["dotfiles"]["entries"]}, {".zshrc"})
 
+    def test_secrets_in_gitignored_folders(self):
+        self.make_tree()
+        app = f"{self.home}/workspaces/app"
+        write(f"{app}/.gitignore", "private-keys/\nmyenv/\nlocked/\nnode_modules/\nprivate/\n")
+        write(f"{app}/private-keys/.env", "A=1\n")
+        write(f"{app}/private-keys/sub/server.pem", "PEM")
+        write(f"{app}/private-keys/notes.txt", "x")
+        os.symlink("notes.txt", f"{app}/private-keys/link.txt")
+        write(f"{app}/private-keys/node_modules/x/.env", "A=1\n")
+        write(f"{app}/private-keys/nested/.git/credentials", "x")
+        write(f"{app}/node_modules/x/.env", "A=1\n")
+        write(f"{app}/private/.env", "A=1\n")           # .bushelignore wins
+        write(f"{app}/myenv/pyvenv.cfg", "home = /usr\n")
+        write(f"{app}/myenv/lib/cacert.pem", "CA")
+        write(f"{app}/locked/data/x", "x")
+        write(f"{app}/locked/readable", "x")            # git only lists ignored folders it can see files in
+        os.chmod(f"{app}/locked/data", 0)
+        try:
+            cats = self._plan(self.config(), ["workspaces", "secrets"])["categories"]
+        finally:
+            os.chmod(f"{app}/locked/data", 0o755)
+        ws = {e.rel for e in cats["workspaces"]["entries"]}
+        sec = {e.rel for e in cats["secrets"]["entries"] if e.rel.startswith("workspaces/")}
+        self.assertEqual(sec, {"workspaces/app/.env", "workspaces/app/private-keys/.env",
+                               "workspaces/app/private-keys/sub/server.pem"})
+        self.assertFalse([r for r in ws if "private" in r or "myenv" in r or "locked" in r])
+        self.assertEqual(cats["workspaces"]["unreadable"], [])
+
     def test_gitignore_toggle_and_excludes_file(self):
         self.make_tree()
         cfg = self.config()
@@ -472,6 +500,13 @@ class TestSetupWizard(Sandbox):
         self.assertTrue(out["backup"]["dry_run"] is False)
         self.assertEqual(out["backup"]["destinations"][0]["name"], "local")
 
+    def test_wizard_explains_gitignore(self, _pw, _loaded):
+        # Destination, keep all categories, photos, workspace roots; answers run out at the .gitignore question.
+        io = ScriptedIO(["", "folder", self.dest, "", "", "", "", "", "", ""])
+        with self.assertRaises(IndexError):
+            bsu.run_interactive(io)
+        self.assertEqual(io.out[-1], f"   .gitignore: {bc.GITIGNORE_HELP}")
+
     def test_interactive_wizard_requires_a_destination(self, _pw, _loaded):
         io = ScriptedIO(["n"])
         self.assertTrue(bsu.run_interactive(io)["cancelled"])
@@ -686,7 +721,10 @@ class TestBackupCLI(Sandbox):
         self.assertFalse(next(x for x in rows if x["id"] == "user_data")["enabled"])
         self.assertEqual(self.cli("backup", "excludes", "add", "*.bigcache").returncode, 0)
         self.assertIn("*.bigcache", self.cli("backup", "excludes", "--plain").stdout.split())
-        self.assertEqual(self.cli("backup", "workspaces", "--gitignore", "off").returncode, 0)
+        with mock.patch.dict(os.environ, {"BUSHEL_OUTPUT": "human"}):
+            r = self.cli("backup", "workspaces", "--gitignore", "off")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn(bc.GITIGNORE_HELP, r.stdout)
         self.assertFalse(bc.load_config()["workspaces"]["respect_gitignore"])
         self.assertEqual(self.cli("backup", "category", "enable", "bogus").returncode, 2)
         self.assertEqual(self.cli("backup", "dest", "add", "x", "--type", "smb", "--url", "ftp://x").returncode, 2)

@@ -329,6 +329,7 @@ def run_interactive(io=None, cfg=None):
     if cats.get("workspaces"):
         ws = cfg["workspaces"]
         roots = io.ask("Workspace folders (comma separated)", ", ".join(ws["roots"]))
+        io.say(f"   .gitignore: {bc.GITIGNORE_HELP}")
         plan["workspaces"] = {
             "roots": [r.strip() for r in roots.split(",") if r.strip()],
             "respect_gitignore": io.yes("Skip files ignored by each repo's .gitignore?", ws["respect_gitignore"]),

@@ -2097,6 +2097,7 @@ class MacSuiteTUI:
             cfg = bc.load_config()
             ws = cfg["workspaces"]
             roots = self._ask("Workspace roots (comma-separated)", ", ".join(ws["roots"]))
+            print(bc.GITIGNORE_HELP)
             bc.apply_workspaces(cfg, roots=[r.strip() for r in roots.split(",")],
                                 respect_gitignore=self._ask_yes("Respect each repo's .gitignore?", ws["respect_gitignore"]),
                                 ignore_file=self._ask("Per-folder ignore file name", ws["ignore_file"]))

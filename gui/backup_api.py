@@ -119,6 +119,7 @@ def overview():
         "config": {k: cfg[k] for k in ("machine_id", "schedule", "categories", "workspaces", "destinations")},
         "photos_library": cfg["paths"]["photos_library"],
         "photos_help": bc.PHOTOS_HELP,
+        "gitignore_help": bc.GITIGNORE_HELP,
         "secrets": {"paths": cfg["secrets"]["paths"], "file_patterns": cfg["secrets"]["file_patterns"]},
         "categories": bc.category_rows(cfg),
         "excludes": bc.read_excludes() if os.path.exists(bc.get_excludes_path()) else [],
