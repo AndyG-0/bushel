@@ -92,9 +92,20 @@ def setup_checklist(cfg=None, state=None):
             "launcher": bs.bushel_launcher()}
 
 
-def test_destination(dest):
+NETWORK_ACCESS_NOTE = ("macOS may ask to let Python (or your terminal) access files on a network volume. Choose Allow, "
+                       "or backups to it will fail. Scheduled runs may ask separately.")
+NETWORK_ACCESS_FIX = ("If you denied access, turn it on in System Settings → Privacy & Security → Files & Folders "
+                      "→ Network Volumes.")
+
+
+def test_destination(dest, notify=None, scan=False):
     """Test reachability and remember the result for the checklist."""
-    r = bm.test_destination(dest)
+    if notify and dest["type"] == "smb":
+        notify(NETWORK_ACCESS_NOTE)
+    r = bm.test_destination(dest, notify=notify, scan=scan)
+    if not r["ok"] and dest["type"] == "smb" and any(
+            t in r["message"].lower() for t in ("not permitted", "permission denied", "not writable")):
+        r["message"] += f". {NETWORK_ACCESS_FIX}"
     state = bm.load_state()
     _setup_state(state).setdefault("tested", {})[dest["name"]] = bool(r.get("ok"))
     bm.save_state(state)
@@ -139,8 +150,8 @@ def apply_setup(plan, cfg=None, install_schedule=True):
     Validate every part of ``plan`` against a copy of the config, then save once.
 
     plan keys (all optional): destinations [spec…], categories {id: bool}, workspaces
-    {roots, respect_gitignore, ignore_file}, passphrase, disable_secrets, schedule
-    {frequency, time, weekday, catch_up, require_ac_power, enabled}.
+    {roots, respect_gitignore, ignore_file}, photos_library (include|skip), passphrase, disable_secrets, schedule
+    {frequency, time, weekday, catch_up, require_ac_power, enabled, priority}.
     Raises SetupError before anything is written when the plan is invalid.
     """
     base = cfg or bc.load_config()
@@ -163,11 +174,14 @@ def apply_setup(plan, cfg=None, install_schedule=True):
         if ws:
             bc.apply_workspaces(new, respect_gitignore=ws.get("respect_gitignore"),
                                 ignore_file=ws.get("ignore_file") or None, roots=ws.get("roots"))
+        if plan.get("photos_library"):
+            bc.apply_photos(new, plan["photos_library"])
         sch = plan.get("schedule") or {}
         if sch:
             bc.apply_schedule(new, frequency=sch.get("frequency") or None, time=sch.get("time") or None,
                               weekday=sch.get("weekday"), catch_up=sch.get("catch_up"),
-                              require_ac_power=sch.get("require_ac_power"), enabled=sch.get("enabled"))
+                              require_ac_power=sch.get("require_ac_power"), enabled=sch.get("enabled"),
+                              priority=sch.get("priority"))
         bc.validate_config(new)
     except bc.ConfigError as e:
         raise SetupError(str(e))
@@ -282,11 +296,11 @@ def run_interactive(io=None, cfg=None):
             add_more = io.yes("Try again?", True)
             continue
         if io.yes(f"Test '{dest['name']}' now?", True):
-            r = test_destination(dest)
+            r = test_destination(dest, notify=lambda m: io.say(f"   ⏳ {m}"), scan=True)
             io.say(f"   {'✅' if r['ok'] else '❌'} {r['message']}"
                    + (f" — {bm.human_bytes(r.get('free_bytes'))} free" if r.get("ok") else ""))
             if r["ok"]:
-                found = existing_backups(dest)
+                found = r.get("machines")
                 if found:
                     io.say(f"   ℹ️  Found existing backups: {', '.join(m['machine_id'] for m in found)}")
                     io.say(f"      Setting up a new Mac? Restore with: bushel restore --from {dest['name']} --dry-run")
@@ -308,6 +322,10 @@ def run_interactive(io=None, cfg=None):
     if not io.yes("Keep this selection?", True):
         plan["categories"] = {r["id"]: io.yes(f"   Back up {r['id']}?", r["enabled"]) for r in rows}
     cats = dict(cfg["categories"], **plan.get("categories", {}))
+    if cats.get("user_data"):
+        io.say(f"   Photos: {bc.PHOTOS_HELP}")
+        keep = io.yes("Include the Photos library?", cfg["paths"].get("photos_library", "include") == "include")
+        plan["photos_library"] = "include" if keep else "skip"
     if cats.get("workspaces"):
         ws = cfg["workspaces"]
         roots = io.ask("Workspace folders (comma separated)", ", ".join(ws["roots"]))
@@ -378,7 +396,13 @@ def run_interactive(io=None, cfg=None):
     while choice not in RUN_CHOICES:
         choice = io.ask("First backup: full / dry (preview only) / none", "full").lower()
     if choice != "none":
-        r = bm.run_backup(dry_run=choice == "dry", progress=io.say)
+        try:
+            r = bm.run_backup(dry_run=choice == "dry", progress=io.say)
+        except bm.BackupBusy:
+            out["backup"] = {"busy": True}
+            io.say("ℹ️  A backup is already running (probably the scheduled one). Your settings are saved.")
+            io.say(f"   Follow it with: tail -f {bs.LOG_PATH}")
+            return out
         out["backup"] = {"success": r.get("success"), "dry_run": choice == "dry",
                          "destinations": [{"name": d["name"], "status": d["status"], "message": d.get("message")}
                                           for d in r.get("destinations", [])]}

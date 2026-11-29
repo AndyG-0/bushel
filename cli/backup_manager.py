@@ -20,6 +20,8 @@ Design
   Keychain so scheduled runs work unattended.
 """
 
+import errno
+import ctypes
 import fcntl
 import glob
 import hashlib
@@ -31,6 +33,7 @@ import shutil
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -254,6 +257,9 @@ class Walker:
         self.skip_abs = set(os.path.realpath(p) for p in skip_abs if p)
         self.secrets = {}  # abs path -> Entry (home-relative rel)
         self.skipped_bytes = 0
+        self.skip_photos = False
+        self.kept = []      # Photos libraries left out by choice
+        self.problems = []  # locations that exist but could not be read
 
     def is_secret_name(self, name):
         return matches_any(name, self.secret_patterns) and not matches_any(name, self.secret_allow)
@@ -267,12 +273,27 @@ class Walker:
         if e and not e.link:
             self.secrets[path] = e
 
+    def _skip_library(self, path, rel):
+        if not self.skip_photos or not path.endswith(bc.PHOTOS_SUFFIX) or os.path.islink(path):
+            return False
+        if rel not in self.kept:
+            self.kept.append(rel)
+        return True
+
     def walk(self, item_abs, dest_prefix=None):
         """Yield Entries for item_abs (a file or folder). rel = dest_prefix/<relative path>."""
         prefix = home_rel(item_abs) if dest_prefix is None else dest_prefix
+
+        def problem(path, err):
+            rel = os.path.relpath(path, item_abs)
+            note_problem(self.problems, path, prefix if rel == "." else os.path.join(prefix, rel), err)
+
+        if self._skip_library(item_abs, prefix):
+            return
         try:
             st = os.lstat(item_abs)
-        except OSError:
+        except OSError as err:
+            problem(item_abs, err)
             return
         if not stat.S_ISDIR(st.st_mode):
             if self._home_excluded(item_abs, False):
@@ -291,7 +312,9 @@ class Walker:
         dir_rules = {item_abs: base_rules}
         repos = {}  # repo root abs -> ignored set (or None)
 
-        for dirpath, dirnames, filenames in os.walk(item_abs, topdown=True, followlinks=False):
+        for dirpath, dirnames, filenames in os.walk(
+                item_abs, topdown=True, followlinks=False,
+                onerror=lambda err: problem(err.filename or item_abs, err)):
             rules = list(dir_rules.pop(dirpath, base_rules))
             rel_dir = os.path.relpath(dirpath, item_abs)
             rel_dir = "" if rel_dir == "." else rel_dir
@@ -319,9 +342,12 @@ class Walker:
             for dn in dirnames:
                 ap = os.path.join(dirpath, dn)
                 rel = os.path.join(rel_dir, dn) if rel_dir else dn
+                if self._skip_library(ap, os.path.join(prefix, rel)):
+                    continue
                 try:
                     dst = os.lstat(ap)
-                except OSError:
+                except OSError as err:
+                    problem(ap, err)
                     continue
                 if stat.S_ISLNK(dst.st_mode):
                     # symlinked dir: record the link itself, never follow
@@ -344,7 +370,8 @@ class Walker:
                     continue
                 try:
                     fst = os.lstat(ap)
-                except OSError:
+                except OSError as err:
+                    problem(ap, err)
                     continue
                 if self.route_secrets and stat.S_ISREG(fst.st_mode) and self.is_secret_name(fn):
                     self._add_secret(ap, fst)
@@ -356,11 +383,39 @@ class Walker:
                     yield e
 
 
-def expand_items(items):
+def note_problem(problems, path, rel, err):
+    """Record a location that exists but can't be read. Files that are simply gone are not problems."""
+    if err.errno in (errno.ENOENT, errno.ENOTDIR) or any(p["rel"] == rel for p in problems):
+        return
+    problems.append({"path": path, "rel": rel, "error": err.strerror or str(err)})
+
+
+def _unreadable_for_item(p, problems):
+    """Note folders that glob/lexists would silently treat as empty or missing."""
+    if not any(c in p for c in "*?["):
+        try:
+            os.lstat(p)
+        except OSError as err:
+            note_problem(problems, p, home_rel(p), err)
+        return
+    parts = p.split(os.sep)
+    first = next(i for i, part in enumerate(parts) if any(c in part for c in "*?["))
+    for i in range(first, len(parts)):
+        for d in glob.glob(os.sep.join(parts[:i]) or os.sep):
+            try:
+                if stat.S_ISDIR(os.stat(d).st_mode):
+                    os.scandir(d).close()
+            except OSError as err:
+                note_problem(problems, d, home_rel(d), err)
+
+
+def expand_items(items, problems=None):
     """Expand home-relative path globs to existing absolute paths (sorted, de-duplicated)."""
     out = []
     for it in items or []:
         p = bc.expand_home(it)
+        if problems is not None:
+            _unreadable_for_item(p, problems)
         matches = glob.glob(p) if any(c in p for c in "*?[") else ([p] if os.path.lexists(p) else [])
         for m in sorted(matches):
             if m not in out:
@@ -508,6 +563,25 @@ def export_preferences(domains, out_dir):
 PLAIN_ORDER = ("inventory", "dotfiles", "app_configs", "shell_history", "user_data", "workspaces")
 
 
+def photos_notes(entries, walker):
+    """Say plainly what is, and isn't, protected for each Photos library."""
+    notes = [f"Photos library skipped by choice: {rel}. It is only safe if it is fully in iCloud Photos or copied "
+             "elsewhere. Copies already at the destination are kept but not updated." for rel in walker.kept]
+    libs = {}
+    for e in entries:
+        head, sep, tail = e.rel.partition(bc.PHOTOS_SUFFIX + os.sep)
+        if sep:
+            t = libs.setdefault(head + bc.PHOTOS_SUFFIX, [0, 0])
+            if tail.split(os.sep)[0] in ("originals", "Masters"):
+                t[0] += 1
+                t[1] += e.size
+    for rel, (n, size) in libs.items():
+        notes.append(f"{rel}: {n} original file(s), {human_bytes(size)}, are on this Mac. With iCloud Photos' "
+                     "Optimize Mac Storage, other originals are only in iCloud and are not in this backup. "
+                     "Quit Photos during a backup so the copy is consistent.")
+    return notes
+
+
 def build_plan(cfg, categories, staging_dir, skip_abs=(), progress=None, excludes_path=None):
     """Select files for each requested category.
 
@@ -521,13 +595,20 @@ def build_plan(cfg, categories, staging_dir, skip_abs=(), progress=None, exclude
     plain_walker = Walker(cfg, use_dependency_excludes=False, use_gitignore=False, skip_abs=skip_abs,
                           excludes_path=excludes_path)
     paths = cfg["paths"]
+    plain_walker.skip_photos = paths.get("photos_library", "include") == "skip"
 
-    def finish(cat, entries, notes=None):
+    def finish(cat, entries, notes=None, problems=(), keep=()):
+        problems = list(problems)
+        notes = list(notes or []) + [f"could not read {home_rel(p['path'])} ({p['error']})" for p in problems[:20]]
+        if problems:
+            say(f"⚠️  {bc.CATEGORY_LABELS.get(cat, cat)}: {len(problems)} location(s) could not be read")
         plan["categories"][cat] = {
+            "unreadable": problems,
+            "keep": list(keep),
             "entries": entries,
             "files": len(entries),
             "bytes": sum(e.size for e in entries),
-            "notes": notes or [],
+            "notes": notes,
         }
 
     if "inventory" in want:
@@ -543,62 +624,65 @@ def build_plan(cfg, categories, staging_dir, skip_abs=(), progress=None, exclude
 
     if "dotfiles" in want:
         say("🐚 Selecting dotfiles…")
-        entries = []
-        for item in expand_items(paths.get("dotfiles")):
+        entries, start = [], len(walker.problems)
+        for item in expand_items(paths.get("dotfiles"), walker.problems):
             entries.extend(walker.walk(item))
-        finish("dotfiles", entries)
+        finish("dotfiles", entries, problems=walker.problems[start:])
 
     if "app_configs" in want:
         say("⚙️  Selecting application settings…")
-        entries = []
-        for item in expand_items(paths.get("app_configs")):
+        entries, start = [], len(walker.problems)
+        for item in expand_items(paths.get("app_configs"), walker.problems):
             entries.extend(walker.walk(item))
         pref_dir = os.path.join(staging_dir, "preferences")
         exported = export_preferences(paths.get("preferences_domains"), pref_dir)
         if exported:
             entries.extend(Walker(cfg, use_dependency_excludes=False, use_gitignore=False,
                                   route_secrets=False).walk(pref_dir, dest_prefix="_preferences"))
-        finish("app_configs", entries, [f"exported preferences: {', '.join(exported)}"] if exported else [])
+        finish("app_configs", entries, [f"exported preferences: {', '.join(exported)}"] if exported else [],
+               problems=walker.problems[start:])
 
     if "shell_history" in want:
-        entries = []
-        for item in expand_items(paths.get("shell_history")):
+        entries, start = [], len(plain_walker.problems)
+        for item in expand_items(paths.get("shell_history"), plain_walker.problems):
             entries.extend(plain_walker.walk(item))
-        finish("shell_history", entries)
+        finish("shell_history", entries, problems=plain_walker.problems[start:])
 
     if "user_data" in want:
         say("🖼  Selecting personal folders…")
-        notes, entries = [], []
+        notes, entries, start = [], [], len(plain_walker.problems)
         skip = icloud_synced_folders() if paths.get("skip_icloud_synced", True) else []
-        for item in expand_items(paths.get("user_data")):
+        for item in expand_items(paths.get("user_data"), plain_walker.problems):
             if home_rel(item) in skip:
                 notes.append(f"{home_rel(item)} skipped: already synced by iCloud Desktop & Documents")
                 continue
             entries.extend(plain_walker.walk(item))
-        finish("user_data", entries, notes)
+        notes.extend(photos_notes(entries, plain_walker))
+        finish("user_data", entries, notes, keep=plain_walker.kept, problems=plain_walker.problems[start:])
 
     # Workspaces are walked whenever secrets are wanted too, so .env files are always captured.
     if "workspaces" in want or "secrets" in want:
         say("💻 Scanning workspaces (smart excludes)…")
-        entries = []
-        for root in expand_items(cfg["workspaces"].get("roots")):
+        entries, start = [], len(walker.problems)
+        for root in expand_items(cfg["workspaces"].get("roots"), walker.problems):
             entries.extend(walker.walk(root))
+        ws_problems = walker.problems[start:]
         if "workspaces" in want:
-            finish("workspaces", entries)
+            finish("workspaces", entries, problems=ws_problems)
 
     if "secrets" in want:
         say("🔐 Collecting secrets…")
         sec_walker = Walker(cfg, use_dependency_excludes=False, use_gitignore=False, route_secrets=False,
                             skip_abs=skip_abs)
         sec = {}
-        for item in expand_items(cfg["secrets"].get("paths")):
+        for item in expand_items(cfg["secrets"].get("paths"), sec_walker.problems):
             for e in sec_walker.walk(item):
                 if not e.link:
                     sec[e.src] = e
         for w in (walker, plain_walker):
             sec.update(w.secrets)
         entries = sorted(sec.values(), key=lambda e: e.rel)
-        finish("secrets", entries)
+        finish("secrets", entries, problems=sec_walker.problems + ws_problems)
 
     return plan
 
@@ -635,9 +719,12 @@ def smb_mounts():
 
 def find_smb_mount(info):
     host = info["host"].lower()
-    short = host.split(".")[0]
+    def short(name):
+        # "nas" and "nas.example" are the same machine; IP addresses only match exactly
+        return name if re.fullmatch(r"[0-9.]+", name) or ":" in name else name.split(".")[0]
+
     for h, share, mp in smb_mounts():
-        if share == info["share"].lower() and (h == host or h.split(".")[0] == short):
+        if share == info["share"].lower() and short(h) == short(host):
             return mp
     return None
 
@@ -650,11 +737,21 @@ def host_reachable(host, port=445, timeout=3.0):
         return False
 
 
-def mount_smb(info, timeout=90):
+SMB_MOUNT_TIMEOUT = 90           # unattended
+SMB_MOUNT_TIMEOUT_PROMPT = 180   # someone is there to fill in the sign-in window
+
+
+def mount_smb(info, timeout=SMB_MOUNT_TIMEOUT):
     user = f"{urllib.parse.quote(info['user'])}@" if info.get("user") else ""
     share_url = f"smb://{user}{info['host']}/{urllib.parse.quote(info['share'])}"
     script = f'mount volume "{share_url}"'
     rc, _, errtxt = _run(["osascript", "-e", script], timeout=timeout)
+    if rc == 124:
+        raise DestinationUnavailable(
+            f"Gave up after {timeout}s waiting for macOS to connect to {info['host']}/{info['share']}. "
+            "Either a sign-in window is open behind other windows, or the macOS sign-in agent is stuck "
+            "(reset it with: killall NetAuthSysAgent). You can also mount the share yourself with mount_smbfs; "
+            "Bushel uses a share that is already mounted.")
     if rc != 0:
         raise DestinationUnavailable(f"Could not mount {info['host']}/{info['share']}: {errtxt.strip() or rc}")
     mp = find_smb_mount(info)
@@ -670,8 +767,8 @@ class MountedDestination:
     entry and unmounted on exit.
     """
 
-    def __init__(self, dest, create=True, mount=True):
-        self.dest, self.create, self.mount = dest, create, mount
+    def __init__(self, dest, create=True, mount=True, notify=None):
+        self.dest, self.create, self.mount, self.notify = dest, create, mount, notify
         self.base = None
         self._mounted_here = None
 
@@ -690,7 +787,10 @@ class MountedDestination:
                     raise DestinationUnavailable(f"{info['host']}/{info['share']} is not mounted")
                 if not host_reachable(info["host"], info["port"]):
                     raise DestinationUnavailable(f"{info['host']} is not reachable on port {info['port']}")
-                mp = mount_smb(info)
+                if self.notify:
+                    self.notify(f"Connecting to {info['host']}/{info['share']} (up to {SMB_MOUNT_TIMEOUT_PROMPT}s). "
+                                "If macOS asks you to sign in, check behind other windows.")
+                mp = mount_smb(info, SMB_MOUNT_TIMEOUT_PROMPT if self.notify else SMB_MOUNT_TIMEOUT)
                 self._mounted_here = mp
             base = os.path.join(mp, info["subpath"]) if info["subpath"] else mp
         if self.create:
@@ -710,18 +810,28 @@ class MountedDestination:
             _run(["diskutil", "unmount", self._mounted_here], timeout=60)
 
 
-def test_destination(dest):
-    """Check a destination is reachable & writable. Returns a result dict."""
+def test_destination(dest, notify=None, scan=False):
+    """Check a destination is reachable & writable. Returns a result dict.
+
+    ``scan`` also lists existing backups during the same mount, so the user is
+    not asked to sign in a second time.
+    """
     t0 = time.time()
     try:
-        with MountedDestination(dest) as md:
+        with MountedDestination(dest, notify=notify) as md:
             probe = os.path.join(md.base, f".bushel-write-test-{os.getpid()}")
             with open(probe, "w") as f:
                 f.write("ok")
             os.remove(probe)
             usage = shutil.disk_usage(md.base)
-            return {"name": dest["name"], "ok": True, "base": md.base, "free_bytes": usage.free,
-                    "total_bytes": usage.total, "seconds": round(time.time() - t0, 1), "message": "reachable & writable"}
+            res = {"name": dest["name"], "ok": True, "base": md.base, "free_bytes": usage.free,
+                   "total_bytes": usage.total, "seconds": round(time.time() - t0, 1), "message": "reachable & writable"}
+            if scan:
+                try:
+                    res["machines"] = scan_machines(md.base)
+                except OSError:
+                    res["machines"] = []
+            return res
     except (BackupError, bc.ConfigError, OSError) as e:
         return {"name": dest["name"], "ok": False, "message": str(e), "seconds": round(time.time() - t0, 1)}
 
@@ -769,8 +879,18 @@ def _ensure_parent(dst, dest_dir, archive_dir):
     os.makedirs(parent, exist_ok=True)
 
 
-def sync_entries(entries, dest_dir, archive_dir=None, dry_run=False, delete=True, progress=None, max_errors=50):
-    """Mirror entries into dest_dir. Returns stats. archive_dir=None deletes instead of archiving."""
+def _under_any(rel, prefixes):
+    return any(p in ("", ".") or rel == p or rel.startswith(p + os.sep) for p in prefixes)
+
+
+def sync_entries(entries, dest_dir, archive_dir=None, dry_run=False, delete=True, progress=None, max_errors=50,
+                 protect=(), on_todo=None):
+    """Mirror entries into dest_dir. Returns stats. archive_dir=None deletes instead of archiving.
+
+    protect: relative locations that could not be read; what is already at the destination there
+    is kept, because "can't see it" is not "it was deleted".
+    on_todo(files, bytes): called before copying starts.
+    """
     say = progress or (lambda m: None)
     stats = {"files": 0, "bytes": 0, "copied": 0, "copied_bytes": 0, "unchanged": 0,
              "removed": 0, "errors": 0, "error_samples": []}
@@ -792,6 +912,9 @@ def sync_entries(entries, dest_dir, archive_dir=None, dry_run=False, delete=True
             for fn in filenames:
                 rel = os.path.join(rel_dir, fn) if rel_dir else fn
                 if rel == META_FILE or rel in expected:
+                    continue
+                if protect and _under_any(rel, protect):
+                    stats["kept_unreadable"] = stats.get("kept_unreadable", 0) + 1
                     continue
                 stats["removed"] += 1
                 if not dry_run:
@@ -815,22 +938,23 @@ def sync_entries(entries, dest_dir, archive_dir=None, dry_run=False, delete=True
     if dry_run:
         stats["pending"] = [e.rel for e in todo[:200]]
         return stats
+    if on_todo:
+        on_todo(len(todo), stats["copied_bytes"])
     last = time.time()
     for i, e in enumerate(todo, 1):
         dst = os.path.join(dest_dir, e.rel)
         tmp = dst + PARTIAL_SUFFIX
         try:
             _ensure_parent(dst, dest_dir, archive_dir)
-            if os.path.isdir(dst) and not os.path.islink(dst):
-                _archive(dst, dest_dir, archive_dir)
-            elif os.path.lexists(dst):
-                _archive(dst, dest_dir, archive_dir)
+            # Copy first: if the source can't be read, the good copy must stay in place.
             shutil.copyfile(e.src, tmp, follow_symlinks=False)
             try:
                 os.chmod(tmp, stat.S_IMODE(e.mode))
             except OSError:
                 pass
             os.utime(tmp, (time.time(), e.mtime))
+            if os.path.lexists(dst):
+                _archive(dst, dest_dir, archive_dir)
             os.replace(tmp, dst)
         except OSError as ex:
             fail(f"copy {e.rel}: {ex}")
@@ -982,7 +1106,35 @@ def _bushel_version():
         return {}
 
 
-def backup_destination(cfg, dest, plan, stamp, dry_run=False, progress=None, state=None):
+AUTO_LOW_MAX_FILES = 200
+AUTO_LOW_MAX_BYTES = 200 * 1024 * 1024
+UNREADABLE_HINT = ("Earlier copies at the destination were kept. Give the program running the backup access in "
+                   "System Settings → Privacy & Security, or leave the location out (paths.exclude; for a "
+                   "Photos library: `bushel backup photos skip`).")
+
+
+def set_low_priority(on):
+    """Turn macOS background throttling of this process on or off. Returns False when unsupported."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        # PRIO_DARWIN_PROCESS = 4, PRIO_DARWIN_BG = 0x1000, 0 = this process
+        return libc.setpriority(4, 0, 0x1000 if on else 0) == 0
+    except (OSError, AttributeError):
+        return False
+
+
+def wants_low_priority(mode, scheduled, first, files=0, num_bytes=0):
+    """Manual runs are always normal; auto is low only for small, routine scheduled copies."""
+    if not scheduled or mode == "normal":
+        return False
+    if mode == "low":
+        return True
+    return not first and files <= AUTO_LOW_MAX_FILES and num_bytes <= AUTO_LOW_MAX_BYTES
+
+
+def backup_destination(cfg, dest, plan, stamp, dry_run=False, progress=None, state=None, on_todo=None):
     """Back up the planned categories to one (already resolved) destination base."""
     say = progress or (lambda m: None)
     mid = bc.resolve_machine_id(cfg)
@@ -991,12 +1143,14 @@ def backup_destination(cfg, dest, plan, stamp, dry_run=False, progress=None, sta
     with MountedDestination(dest, create=not dry_run) if not dry_run else _DryDest(dest) as md:
         root = machine_root(md.base, mid) if md.base else None
         result["base"] = root
+        result["unreadable"] = 0
         keep = int(dest.get("keep_changed_days", 30))
         archive_root = os.path.join(root, "changed", stamp) if root else None
         for cat in cats:
             if cat == "secrets":
                 continue
             entries = plan["categories"][cat]["entries"]
+            unreadable = plan["categories"][cat].get("unreadable", [])
             say(f"→ [{dest['name']}] {bc.CATEGORY_LABELS.get(cat, cat)}: {len(entries)} files, "
                 f"{human_bytes(plan['categories'][cat]['bytes'])}")
             if root is None:
@@ -1009,16 +1163,24 @@ def backup_destination(cfg, dest, plan, stamp, dry_run=False, progress=None, sta
                     archive_dir=os.path.join(archive_root, cat) if keep > 0 else None,
                     dry_run=dry_run,
                     progress=say,
+                    protect=[p["rel"] for p in unreadable] + plan["categories"][cat].get("keep", []),
+                    on_todo=on_todo,
                 )
             st["notes"] = plan["categories"][cat].get("notes", [])
+            st["unreadable"] = [p["path"] for p in unreadable]
             result["categories"][cat] = st
             result["errors"] += st.get("errors", 0)
+            result["unreadable"] += len(unreadable)
 
         if "secrets" in cats:
             entries = plan["categories"]["secrets"]["entries"]
             sec_state = (state or {}).get("destinations", {}).get(dest["name"], {})
             st = {"files": len(entries), "bytes": plan["categories"]["secrets"]["bytes"]}
             secrets_dir = os.path.join(root, "secrets") if root else None
+            unreadable = plan["categories"]["secrets"].get("unreadable", [])
+            st["notes"] = plan["categories"]["secrets"].get("notes", [])
+            st["unreadable"] = [p["path"] for p in unreadable]
+            result["unreadable"] += len(unreadable)
             if not dry_run:
                 fp = secrets_fingerprint(entries)
                 existing = list_secret_bundles(secrets_dir)
@@ -1037,7 +1199,9 @@ def backup_destination(cfg, dest, plan, stamp, dry_run=False, progress=None, sta
                             img = create_secrets_image(entries, pw, os.path.join(secrets_dir, f"secrets-{stamp}.dmg"))
                             st.update({"status": "created", "bundle": os.path.basename(img["path"]),
                                        "image_bytes": img["bytes"]})
-                            st["pruned"] = prune_secret_bundles(secrets_dir, int(cfg["secrets"].get("keep_bundles", 5)))
+                            # Never let an incomplete bundle push out older, complete ones.
+                            st["pruned"] = [] if unreadable else prune_secret_bundles(
+                                secrets_dir, int(cfg["secrets"].get("keep_bundles", 5)))
                             result["secrets_fingerprint"] = fp
                         except BackupError as e:
                             st.update({"status": "error", "errors": 1, "message": str(e)})
@@ -1056,7 +1220,7 @@ def backup_destination(cfg, dest, plan, stamp, dry_run=False, progress=None, sta
                 "profile": dest.get("profile"),
                 "bushel": _bushel_version(),
                 "macos": _run(["sw_vers", "-productVersion"], timeout=5)[1].strip(),
-                "categories": {c: {k: v for k, v in s.items() if k in ("files", "bytes", "status", "bundle", "notes")}
+                "categories": {c: {k: v for k, v in s.items() if k in ("files", "bytes", "status", "bundle", "notes", "unreadable")}
                                for c, s in result["categories"].items()},
                 "workspace_roots": [home_rel(p) for p in expand_items(cfg["workspaces"].get("roots"))],
                 "secrets_bundles": list_secret_bundles(os.path.join(root, "secrets")),
@@ -1124,12 +1288,40 @@ def run_backup(cfg=None, dest_names=None, categories=None, dry_run=False, schedu
             result["message"] = "On battery power; waiting for AC power."
             return result
         due = [d for d in dests
-               if backup_schedule.is_due(now, sch, state["destinations"].get(d["name"], {}))]
+               if backup_schedule.is_due(now, sch, state["destinations"].get(d["name"], {}),
+                                         state.get("schedule_installed_at"))]
         if not due:
             result["message"] = "Nothing due."
             return result
         dests = due
 
+    priority = cfg["schedule"].get("priority", "auto")
+    first = any(not (state["destinations"].get(d["name"], {}).get("last_finished")
+                     or state["destinations"].get(d["name"], {}).get("last_success")) for d in dests)
+    if not scheduled:
+        return _run_backup(cfg, dests, categories, dry_run, scheduled, say, stamp, state, result)
+
+    current = [None]
+
+    def use(low):
+        if low != current[0]:
+            current[0] = low
+            set_low_priority(low)
+            say(f"🐢 Low priority ({priority})" if low else f"🐇 Normal priority ({priority})")
+
+    use(wants_low_priority(priority, scheduled, first))
+
+    def on_todo(files, num_bytes):
+        use(wants_low_priority(priority, scheduled, first, files, num_bytes))
+
+    try:
+        return _run_backup(cfg, dests, categories, dry_run, scheduled, say, stamp, state, result, on_todo)
+    finally:
+        if current[0]:
+            set_low_priority(False)
+
+
+def _run_backup(cfg, dests, categories, dry_run, scheduled, say, stamp, state, result, on_todo=None):
     with RunLock():
         union = set()
         for d in dests:
@@ -1160,10 +1352,16 @@ def run_backup(cfg=None, dest_names=None, categories=None, dry_run=False, schedu
                         cfg_cats = dict(cfg, categories={c: (c in categories) for c in bc.CATEGORY_IDS})
                     else:
                         cfg_cats = cfg
-                    r = backup_destination(cfg_cats, dcfg, plan, stamp, dry_run=dry_run, progress=say, state=state)
+                    r = backup_destination(cfg_cats, dcfg, plan, stamp, dry_run=dry_run, progress=say, state=state,
+                                           on_todo=on_todo)
                     entry.update(r)
-                    entry["status"] = "ok" if r["errors"] == 0 else "partial"
-                    entry["message"] = "completed" if r["errors"] == 0 else f"{r['errors']} error(s)"
+                    issues = []
+                    if r["unreadable"]:
+                        issues.append(f"incomplete: {r['unreadable']} location(s) could not be read. {UNREADABLE_HINT}")
+                    if r["errors"]:
+                        issues.append(f"{r['errors']} error(s)")
+                    entry["status"] = "partial" if issues else "ok"
+                    entry["message"] = "; ".join(issues) or "completed"
                 except DestinationUnavailable as e:
                     entry.update({"status": "unavailable", "message": str(e)})
                 except (BackupError, OSError) as e:
@@ -1180,7 +1378,9 @@ def run_backup(cfg=None, dest_names=None, categories=None, dry_run=False, schedu
                     dstate["duration_seconds"] = entry["duration_seconds"]
                     dstate["scheduled"] = scheduled
                     if entry["status"] in ("ok", "partial") and not categories:
-                        dstate["last_success"] = dstate["last_attempt"]
+                        dstate["last_finished"] = dstate["last_attempt"]  # what the schedule goes by
+                        if entry["status"] == "ok":
+                            dstate["last_success"] = dstate["last_attempt"]
                     if entry.get("secrets_fingerprint"):
                         dstate["secrets_fingerprint"] = entry["secrets_fingerprint"]
                     totals = {"files": 0, "bytes": 0, "copied": 0, "copied_bytes": 0}
@@ -1228,7 +1428,7 @@ def get_backup_status(cfg=None):
             "status": s.get("status") or "never",
             "message": s.get("message", ""),
             "totals": s.get("totals", {}),
-            "due": backup_schedule.is_due(now, cfg["schedule"], s) if d.get("enabled", True) else False,
+            "due": backup_schedule.is_due(now, cfg["schedule"], s, state.get("schedule_installed_at")) if d.get("enabled", True) else False,
         })
     sch = cfg["schedule"]
     return {
@@ -1248,28 +1448,33 @@ def get_backup_status(cfg=None):
     }
 
 
+def scan_machines(base):
+    """Machines (and their manifests) under a mounted destination folder."""
+    out = []
+    for name in sorted(os.listdir(base)):
+        mpath = os.path.join(base, name, "manifest.json")
+        if os.path.isfile(mpath):
+            try:
+                with open(mpath, "r", encoding="utf-8") as f:
+                    man = json.load(f)
+            except (OSError, ValueError):
+                man = {}
+            changed = os.path.join(base, name, "changed")
+            out.append({
+                "machine_id": name,
+                "created_at": man.get("created_at"),
+                "profile": man.get("profile"),
+                "categories": man.get("categories", {}),
+                "secrets_bundles": man.get("secrets_bundles", []),
+                "history": sorted(os.listdir(changed)) if os.path.isdir(changed) else [],
+            })
+    return out
+
+
 def list_backups(dest):
     """Machines (and their manifests) stored at a destination."""
     with MountedDestination(dest, create=False) as md:
-        out = []
-        for name in sorted(os.listdir(md.base)):
-            mpath = os.path.join(md.base, name, "manifest.json")
-            if os.path.isfile(mpath):
-                try:
-                    with open(mpath, "r", encoding="utf-8") as f:
-                        man = json.load(f)
-                except (OSError, ValueError):
-                    man = {}
-                changed = os.path.join(md.base, name, "changed")
-                out.append({
-                    "machine_id": name,
-                    "created_at": man.get("created_at"),
-                    "profile": man.get("profile"),
-                    "categories": man.get("categories", {}),
-                    "secrets_bundles": man.get("secrets_bundles", []),
-                    "history": sorted(os.listdir(changed)) if os.path.isdir(changed) else [],
-                })
-        return {"destination": dest["name"], "base": md.base, "machines": out}
+        return {"destination": dest["name"], "base": md.base, "machines": scan_machines(md.base)}
 
 
 def _sha256(path):
@@ -1286,12 +1491,14 @@ def verify_destination(cfg, dest, checksum=False, progress=None):
     try:
         cats = [c for c in bc.categories_for_destination(cfg, dest) if c not in ("inventory", "secrets")]
         plan = build_plan(cfg, cats, staging, progress=progress)
-        out = {"name": dest["name"], "categories": {}, "drift": 0}
+        out = {"name": dest["name"], "categories": {}, "drift": 0, "unreadable": 0}
         with MountedDestination(dest, create=False) as md:
             root = machine_root(md.base, bc.resolve_machine_id(cfg))
             for cat in cats:
                 entries = plan["categories"][cat]["entries"]
-                st = sync_entries(entries, os.path.join(root, "current", cat), dry_run=True)
+                unreadable = plan["categories"][cat].get("unreadable", [])
+                st = sync_entries(entries, os.path.join(root, "current", cat), dry_run=True,
+                                  protect=[p["rel"] for p in unreadable] + plan["categories"][cat].get("keep", []))
                 mismatched = []
                 if checksum:
                     for e in entries:
@@ -1306,11 +1513,13 @@ def verify_destination(cfg, dest, checksum=False, progress=None):
                 drift = st["copied"] + st["removed"] + len(mismatched)
                 out["categories"][cat] = {"files": st["files"], "missing_or_changed": st["copied"],
                                           "extra": st["removed"], "checksum_mismatch": len(mismatched),
+                                          "unreadable": [p["path"] for p in unreadable],
                                           "samples": (st.get("pending") or [])[:20] + mismatched[:20]}
                 out["drift"] += drift
+                out["unreadable"] += len(unreadable)
             secrets_dir = os.path.join(root, "secrets")
             out["secrets_bundles"] = list_secret_bundles(secrets_dir)
-        out["ok"] = out["drift"] == 0
+        out["ok"] = out["drift"] == 0 and not out["unreadable"]
         return out
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -1408,6 +1617,8 @@ def audit(cfg=None, include_sizes=True, progress=None):
                                        "last_success": s.get("last_success"), "status": s.get("status", "never")})
         if not s.get("last_success"):
             report["warnings"].append(f"Destination '{d['name']}' has never completed a backup.")
+        elif s.get("status") == "partial":
+            report["warnings"].append(f"The last backup to '{d['name']}' was incomplete: {s.get('message', '')}")
 
     if include_sizes:
         say("📏 Estimating backup size (walking selected folders)…")
@@ -1419,6 +1630,11 @@ def audit(cfg=None, include_sizes=True, progress=None):
             shutil.rmtree(staging, ignore_errors=True)
         sizes = {c: {"files": v["files"], "bytes": v["bytes"], "notes": v["notes"]} for c, v in plan["categories"].items()}
         report["sizes"] = sizes
+        report["unreadable"] = sorted({p["path"] for v in plan["categories"].values() for p in v["unreadable"]})
+        if report["unreadable"]:
+            report["warnings"].append(f"{len(report['unreadable'])} location(s) can't be read and would be missing "
+                                      f"from a backup run from here: "
+                                      f"{', '.join(home_rel(p) for p in report['unreadable'][:5])}")
         report["secret_files"] = [e.rel for e in plan["categories"].get("secrets", {}).get("entries", [])]
         all_entries = [e for c, v in plan["categories"].items() if c != "secrets" for e in v["entries"]]
         report["largest_files"] = [{"path": e.rel, "bytes": e.size}

@@ -163,6 +163,48 @@ def _fail(stats, msg):
         stats["error_samples"].append(msg)
 
 
+class LibraryRestore:
+    """Restore Photos libraries beside any existing one: mixing two libraries' files would corrupt both."""
+
+    MARKER = ".bushel-restoring"
+
+    def __init__(self, dry_run, stats):
+        self.dry_run, self.stats, self.seen = dry_run, stats, {}
+
+    def map(self, rel):
+        """The relative path to restore to, or None when that library was already restored."""
+        parts = rel.split(os.sep)
+        i = next((n for n, p in enumerate(parts[:-1]) if p.endswith(bc.PHOTOS_SUFFIX)), None)
+        if i is None:
+            return rel
+        lib = os.path.join(*parts[:i + 1])
+        new = lib[:-len(bc.PHOTOS_SUFFIX)] + " (Bushel restore)" + bc.PHOTOS_SUFFIX
+        if lib not in self.seen:
+            target = target_for(new)
+            marker = os.path.join(target, self.MARKER)
+            done = os.path.lexists(target) and not os.path.lexists(marker)
+            self.seen[lib] = None if done else marker
+            if done:
+                self.stats["notes"].append(f"already restored, left alone: {new}")
+            else:
+                self.stats["notes"].append(f"Photos library → {new}. To open it, hold Option while starting Photos. "
+                                           "Remove it when you no longer need it.")
+                if not self.dry_run:
+                    os.makedirs(target, exist_ok=True)
+                    open(marker, "w").close()
+        if self.seen[lib] is None:
+            self.stats["skipped"] += 1
+            return None
+        return os.path.join(new, *parts[i + 1:])
+
+    def finish(self, failed):
+        if self.dry_run or failed:
+            return  # the marker stays, so running the restore again resumes
+        for marker in self.seen.values():
+            if marker and os.path.lexists(marker):
+                os.remove(marker)
+
+
 def restore_tree(cat_dir, dry_run=False, overwrite=False, progress=None, handle_special=None):
     """Restore every file of a category folder (current/<category>)."""
     stats = _new_stats()
@@ -173,6 +215,7 @@ def restore_tree(cat_dir, dry_run=False, overwrite=False, progress=None, handle_
     except (OSError, ValueError):
         pass
     execs = set(meta.get("executables", []))
+    libs = LibraryRestore(dry_run, stats)
     for dirpath, dirnames, filenames in os.walk(cat_dir):
         rel_dir = os.path.relpath(dirpath, cat_dir)
         rel_dir = "" if rel_dir == "." else rel_dir
@@ -183,7 +226,14 @@ def restore_tree(cat_dir, dry_run=False, overwrite=False, progress=None, handle_
             src = os.path.join(dirpath, fn)
             if handle_special and handle_special(rel, src, stats):
                 continue
-            target = target_for(rel)
+            try:
+                mapped = libs.map(rel)
+            except OSError as e:
+                _fail(stats, f"{rel}: {e}")
+                continue
+            if mapped is None:
+                continue
+            target = target_for(mapped)
             if rel.startswith("_root" + os.sep) and not os.access(os.path.dirname(target) or "/", os.W_OK):
                 stats["skipped"] += 1
                 stats["notes"].append(f"not writable, skipped: {target}")
@@ -193,7 +243,14 @@ def restore_tree(cat_dir, dry_run=False, overwrite=False, progress=None, handle_
             except OSError as e:
                 _fail(stats, f"{rel}: {e}")
     for rel, link in (meta.get("symlinks") or {}).items():
-        target = target_for(rel)
+        try:
+            mapped = libs.map(rel)
+        except OSError as e:
+            _fail(stats, f"symlink {rel}: {e}")
+            continue
+        if mapped is None:
+            continue
+        target = target_for(mapped)
         if os.path.lexists(target):
             stats["unchanged"] += 1
             continue
@@ -204,6 +261,7 @@ def restore_tree(cat_dir, dry_run=False, overwrite=False, progress=None, handle_
                 os.symlink(link, target)
             except OSError as e:
                 _fail(stats, f"symlink {rel}: {e}")
+    libs.finish(bool(stats["errors"]))
     return stats
 
 

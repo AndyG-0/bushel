@@ -55,7 +55,7 @@ usage() {
     echo "  bushel brew-autoupdate [status|enable|disable] Control Homebrew auto-update"
     echo "  bushel channel [status|list|set|sync]  Manage release channels (edge, test, stable)"
     echo "  bushel schedule [--time HH:MM ...] [--reload|--unload|--show-log]  Daily LaunchAgent & auto-pull"
-    echo "  bushel backup [setup|status|run|audit|verify|list|dest|schedule|secrets|category|workspaces|excludes|config]"
+    echo "  bushel backup [setup|status|run|audit|verify|list|dest|schedule|secrets|category|workspaces|photos|excludes|config]"
     echo "                                       Targeted backup (configs, encrypted secrets, inventory, workspaces)"
     echo "  bushel restore --from DEST [--category ID ...] [--dry-run]  Restore a backup onto this Mac"
     echo "  bushel logs [--history|--last|--run-id ID] [--follow]  Inspect or tail playbook logs"

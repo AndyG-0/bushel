@@ -1909,7 +1909,7 @@ class MacSuiteTUI:
         self._safe_addstr(actions_y, 4, "── Backup & Restore Actions ─────────────────────────────────────────────────────────────────",
                           self._color_pair(1))
         self._safe_addstr(actions_y + 1, 4, "[U] Setup Wizard  [N] Back Up Now  [D] Dry-Run  [A] Audit  [V] Verify  [K] List Backups  [O] Restore  "
-                          "[S] Schedule  [W] Workspaces  [I] Excludes  [P] Passphrase  [L] Log  [C] Config  [R] Refresh  [B] Back",
+                          "[S] Schedule  [W] Workspaces  [H] Photos  [I] Excludes  [P] Passphrase  [L] Log  [C] Config  [R] Refresh  [B] Back",
                           curses.A_BOLD)
         self._safe_addstr(height - 1, 4, f"💡 {self.status_msg}", self._color_pair(3))
         self.stdscr.refresh()
@@ -2003,7 +2003,7 @@ class MacSuiteTUI:
         def go():
             cfg = bc.load_config()
             for d in cfg["destinations"]:
-                r = bsu.test_destination(d)
+                r = bsu.test_destination(d, notify=lambda m: self._progress(f"⏳ {m}"))
                 free = f" ({format_bytes(r['free_bytes'])} free)" if r.get("free_bytes") else ""
                 print(f"{'✅' if r['ok'] else '❌'} {d['name']}: {r['message']}{free}")
         return self._backup_session("🔌 Test Destinations", go)
@@ -2021,7 +2021,8 @@ class MacSuiteTUI:
             bc.add_destination(cfg, bc.make_destination(name, kind, target or None, profile=profile,
                                                         keep_changed_days=keep))
             self._save_backup_cfg(cfg)
-            r = bsu.test_destination(bc.get_destination(cfg, name))
+            r = bsu.test_destination(bc.get_destination(cfg, name),
+                                     notify=lambda m: self._progress(f"⏳ {m}"))
             print(f"{'✅' if r['ok'] else '⚠️ '} {name}: {r['message']}")
             return f"Added destination {name}."
         return self._backup_session("➕ Add Backup Destination", go)
@@ -2082,6 +2083,7 @@ class MacSuiteTUI:
                                                      sch["catch_up"]),
                               require_ac_power=self._ask_yes("Only run scheduled backups on AC power?",
                                                              sch["require_ac_power"]),
+                              priority=self._ask("Priority of scheduled runs (auto / normal / low)", sch["priority"]),
                               enabled=self._ask_yes("Enable scheduled backups?", sch["enabled"]))
             self._save_backup_cfg(cfg)
             if self._ask_yes("Install / reload the io.bushel.backup LaunchAgent now?", True):
@@ -2101,6 +2103,16 @@ class MacSuiteTUI:
             self._save_backup_cfg(cfg)
             return "Workspace settings saved."
         return self._backup_session("💻 Smart Workspace Backup", go)
+
+    def backup_photos_menu(self):
+        def go():
+            cfg = bc.load_config()
+            print(bc.PHOTOS_HELP)
+            mode = self._ask("Photos library (include / skip)", cfg["paths"]["photos_library"])
+            bc.apply_photos(cfg, mode)
+            self._save_backup_cfg(cfg)
+            return f"Photos library: {mode}."
+        return self._backup_session("🖼  Photos Library", go)
 
     def _edit_file(self, path):
         import shlex
@@ -2215,6 +2227,7 @@ class MacSuiteTUI:
             "f": lambda: self.backup_dest_action("profile"),
             "s": self.backup_schedule_menu,
             "w": self.backup_workspaces_menu,
+            "h": self.backup_photos_menu,
             "i": self.backup_edit_excludes,
             "c": self.backup_edit_config,
             "p": self.backup_set_passphrase,

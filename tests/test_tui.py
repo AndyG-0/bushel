@@ -492,15 +492,15 @@ class TestTUIBackupScreen(unittest.TestCase):
         d = self.bc.get_destination(self.bc.load_config(), "local")
         self.assertEqual((d["path"], d["keep_changed_days"]), (self.dest, 7))
 
-        # schedule: weekly 3:15am friday, catch-up off, AC off, enabled, don't install, [Enter]
-        with self._keys("weekly", "3:15am", "fri", "n", "n", "y", "n", ""):
+        # schedule: weekly 3:15am friday, catch-up off, AC off, low priority, enabled, don't install, [Enter]
+        with self._keys("weekly", "3:15am", "fri", "n", "n", "low", "y", "n", ""):
             self.tui_app.handle_backup_key(ord("s"))
         sch = self.bc.load_config()["schedule"]
-        self.assertEqual((sch["frequency"], sch["hour"], sch["minute"], sch["weekday"], sch["catch_up"]),
-                         ("weekly", 3, 15, 5, False))
+        self.assertEqual((sch["frequency"], sch["hour"], sch["minute"], sch["weekday"], sch["catch_up"],
+                          sch["priority"]), ("weekly", 3, 15, 5, False, "low"))
 
         # invalid time is reported, not raised
-        with self._keys("daily", "99:99", "", "", "", ""):
+        with self._keys("daily", "99:99", "", "", "", "", ""):
             self.tui_app.handle_backup_key(ord("s"))
         self.assertIn("Invalid time", self.tui_app.status_msg)
 

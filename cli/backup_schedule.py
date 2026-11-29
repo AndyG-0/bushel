@@ -48,21 +48,30 @@ def previous_slot(now, sch):
     return slot if slot <= now else slot - timedelta(days=1)
 
 
-def is_due(now, sch, dest_state):
+def is_due(now, sch, dest_state, installed_at=None):
     """Should a scheduled run back up to this destination now?
 
     * Not due if a successful backup happened at/after the latest slot.
     * With catch_up (default): due whenever the latest slot has no success yet:
       missed because the Mac was off/asleep, or failed/unreachable earlier.
-      A destination that has never been backed up is due immediately.
+      A destination that has never been backed up is due immediately, except
+      that one never even attempted waits for the first slot after the schedule
+      was installed (``installed_at``). Otherwise RunAtLoad would start a backup
+      the moment setup installs the schedule, racing the one setup offers.
     * Without catch_up: only due within 30 minutes after the slot, and only
       once per slot.
     """
     from backup_manager import parse_iso
 
     slot = previous_slot(now, sch)
-    last_success = parse_iso((dest_state or {}).get("last_success"))
+    # last_finished also covers incomplete runs: retrying those every hour would not help.
+    ds = dest_state or {}
+    done = [t for t in (parse_iso(ds.get("last_finished")), parse_iso(ds.get("last_success"))) if t]
+    last_success = max(done) if done else None
     if last_success and last_success >= slot:
+        return False
+    installed = parse_iso(installed_at)
+    if installed and slot < installed and not last_success and not (dest_state or {}).get("last_attempt"):
         return False
     if sch.get("catch_up", True):
         return True
@@ -136,8 +145,8 @@ def build_plist(sch, launcher=None, state_dir=None, config_dir=None):
         "RunAtLoad": bool(sch.get("catch_up", True)),
         "StandardOutPath": LOG_PATH,
         "StandardErrorPath": LOG_PATH,
-        "ProcessType": "Background",
-        "LowPriorityIO": True,
+        # No ProcessType=Background / LowPriorityIO: macOS then throttles every
+        # SMB call (5-6x slower per file), so a first backup could take days.
         "Nice": 10,
         "EnvironmentVariables": env,
     }
@@ -177,6 +186,11 @@ def install(cfg=None):
         return {"installed": False, "loaded": False, "description": describe(sch)}
     os.makedirs(os.path.dirname(PLIST_PATH), exist_ok=True)
     os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+    import backup_manager as bm
+
+    state = bm.load_state()
+    state["schedule_installed_at"] = bm.now_iso()  # before loading: RunAtLoad reads it
+    bm.save_state(state)
     pl = build_plist(sch, state_dir=get_default_state_dir(), config_dir=os.environ.get(bc.CONFIG_DIR_ENV))
     with open(PLIST_PATH, "wb") as f:
         plistlib.dump(pl, f)

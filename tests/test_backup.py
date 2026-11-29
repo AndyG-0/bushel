@@ -433,6 +433,64 @@ class TestSetupWizard(Sandbox):
         self.assertTrue(bsu.run_interactive(io)["cancelled"])
         self.assertFalse(os.path.exists(os.path.join(self.dest)))
 
+    def test_smb_test_announces_and_mounts_once(self, _pw, _loaded):
+        share = os.path.join(self.tmp, "share")
+        write(f"{share}/Bushel/mac1/manifest.json", "{}")
+        dest = bsu.build_destination({"kind": "smb", "target": "smb://nas.example/share/Bushel"})
+        notes = []
+        with mock.patch.object(bm, "find_smb_mount", return_value=None), \
+                mock.patch.object(bm, "host_reachable", return_value=True), \
+                mock.patch.object(bm, "_run", return_value=(0, "", "")), \
+                mock.patch.object(bm, "mount_smb", return_value=share) as mnt:
+            r = bsu.test_destination(dest, notify=notes.append, scan=True)
+        self.assertTrue(r["ok"], r)
+        mnt.assert_called_once()
+        self.assertEqual(mnt.call_args.args[1], bm.SMB_MOUNT_TIMEOUT_PROMPT)
+        self.assertEqual([m["machine_id"] for m in r["machines"]], ["mac1"])
+        self.assertIn("sign in", " ".join(notes))
+
+    def test_schedule_waits_for_first_slot_after_install(self, _pw, _loaded):
+        now = datetime(2026, 11, 28, 18, 0, tzinfo=TZ)
+        sch = dict(bc.load_config()["schedule"], frequency="daily", hour=2, minute=0, catch_up=True)
+        installed = now.isoformat()
+        self.assertFalse(bs.is_due(now, sch, {}, installed))  # RunAtLoad right after setup
+        self.assertTrue(bs.is_due(now + timedelta(hours=9), sch, {}, installed))
+        self.assertTrue(bs.is_due(now, sch, {"last_attempt": installed}, installed))  # failed → retried
+        self.assertTrue(bs.is_due(now, sch, {"last_success": "2026-11-26T02:00:00-07:00"}, installed))
+        pl = bs.build_plist(sch)
+        self.assertNotIn("LowPriorityIO", pl)
+        self.assertNotIn("ProcessType", pl)
+
+    def test_wizard_survives_a_running_backup(self, _pw, _loaded):
+        io = ScriptedIO(["", "folder", self.dest, "", "", "n", "", "n", "n", "y", "n", "n", "n", "n", "n",
+                         "", "", "", "", "full"])
+        with bm.RunLock():
+            out = bsu.run_interactive(io)
+        self.assertTrue(out["backup"]["busy"])
+        self.assertIn("local", [d["name"] for d in bc.load_config()["destinations"]])
+
+    def test_network_volume_denial_is_explained(self, _pw, _loaded):
+        dest = bsu.build_destination({"kind": "smb", "target": "smb://nas.example/share"})
+        notes = []
+        with mock.patch.object(bm, "test_destination",
+                               return_value={"name": "nas", "ok": False, "message": "Operation not permitted"}):
+            r = bsu.test_destination(dest, notify=notes.append)
+        self.assertIn("Network Volumes", r["message"])
+        self.assertIn("network volume", notes[0])
+
+    def test_smb_ip_hosts_match_exactly(self, _pw, _loaded):
+        mounts = [("192.0.2.5", "backups", "/m/ip"), ("nas.example", "backups", "/m/nas")]
+        with mock.patch.object(bm, "smb_mounts", return_value=mounts):
+            find = lambda h: bm.find_smb_mount(bm.parse_smb_url(f"smb://{h}/Backups/mac"))  # noqa: E731
+            self.assertEqual(find("192.0.2.5"), "/m/ip")
+            self.assertIsNone(find("192.0.2.99"))
+            self.assertEqual(find("nas"), "/m/nas")
+
+    def test_smb_mount_timeout_is_explained(self, _pw, _loaded):
+        with mock.patch.object(bm, "_run", return_value=(124, "", "timed out")):
+            with self.assertRaisesRegex(bm.DestinationUnavailable, "behind other windows"):
+                bm.mount_smb(bm.parse_smb_url("smb://nas.example/share"))
+
     def test_launcher_prefers_global_install(self, _pw, _loaded):
         self.assertEqual(bs.bushel_launcher(), os.path.join(bs.WORKSPACE_DIR, "bushel"))
         write(f"{self.home}/.local/bin/bushel", "#!/bin/sh\n", 0o755)
@@ -442,6 +500,120 @@ class TestSetupWizard(Sandbox):
 
 
 # --------------------------------------------------------------------------
+class TestUnreadableAndPriority(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.lib = f"{self.home}/Pictures/Library"
+        write(f"{self.lib}/a.jpg", "photo")
+        write(f"{self.home}/Pictures/b.jpg", "plain")
+        self.cfg = self.config(only=["user_data"])
+        self.mirror = f"{self.dest}/testmac/current/user_data/Pictures"
+
+    def tearDown(self):
+        os.chmod(self.lib, 0o755)
+        super().tearDown()
+
+    def test_unreadable_folder_is_reported_and_earlier_copy_kept(self):
+        self.assertTrue(bm.run_backup(self.cfg)["success"])
+        ok = bm.load_state()["destinations"]["local"]["last_success"]
+        os.chmod(self.lib, 0)
+        os.remove(f"{self.home}/Pictures/b.jpg")  # a real deletion still propagates
+        r = bm.run_backup(self.cfg)
+        self.assertFalse(r["success"])
+        self.assertEqual(r["destinations"][0]["status"], "partial")
+        self.assertIn("could not be read", r["destinations"][0]["message"])
+        self.assertTrue(os.path.isfile(f"{self.mirror}/Library/a.jpg"))
+        self.assertFalse(os.path.exists(f"{self.mirror}/b.jpg"))
+        st = bm.load_state()["destinations"]["local"]
+        self.assertEqual(st["last_success"], ok)
+        v = bm.verify_destination(self.cfg, self.cfg["destinations"][0])
+        self.assertFalse(v["ok"])
+        self.assertEqual((v["drift"], v["unreadable"]), (0, 1))
+        self.assertTrue(bm.audit(self.cfg)["unreadable"])
+
+    def test_first_run_with_unreadable_folder_is_not_a_success(self):
+        os.chmod(self.lib, 0)
+        bm.run_backup(self.cfg)
+        st = bm.load_state()["destinations"]["local"]
+        self.assertFalse(st.get("last_success"))
+        now = bm.parse_iso(st["last_finished"])
+        self.assertFalse(bs.is_due(now, self.cfg["schedule"], st))  # no hourly retry loop
+        self.assertTrue(bs.is_due(now + timedelta(days=1), self.cfg["schedule"], st))
+
+    def test_excluded_unreadable_folder_is_fine(self):
+        self.cfg["paths"]["exclude"].append("Pictures/Library")
+        os.chmod(self.lib, 0)
+        self.assertTrue(bm.run_backup(self.cfg)["success"])
+
+    def test_unreadable_glob_parent_is_reported(self):
+        os.chmod(self.lib, 0)
+        problems = []
+        bm.expand_items(["Pictures/Library/*.jpg", "Pictures/Library/a.jpg", "Nope/*.x"], problems)
+        self.assertEqual({p["rel"] for p in problems}, {"Pictures/Library", "Pictures/Library/a.jpg"})
+
+    def test_failed_copy_keeps_the_good_copy(self):
+        bm.run_backup(self.cfg)
+        src = f"{self.home}/Pictures/b.jpg"
+        write(src, "changed content", 0)
+        bm.run_backup(self.cfg)
+        self.assertEqual(read(f"{self.mirror}/b.jpg"), "plain")
+
+    def test_photos_skip_is_explicit_and_keeps_earlier_copies(self):
+        lib = f"{self.home}/Pictures/P.photoslibrary"
+        write(f"{lib}/originals/0/x.heic", "img")
+        r = bm.run_backup(self.cfg)  # default: included
+        copy = f"{self.mirror}/P.photoslibrary/originals/0/x.heic"
+        self.assertTrue(os.path.isfile(copy))
+        self.assertIn("1 original file(s)", str(r["destinations"][0]["categories"]["user_data"]["notes"]))
+        bc.apply_photos(self.cfg, "skip")
+        os.chmod(lib, 0)  # a skipped library need not be readable
+        try:
+            r = bm.run_backup(self.cfg)
+        finally:
+            os.chmod(lib, 0o755)
+        self.assertTrue(r["success"])
+        self.assertIn("skipped by choice", str(r["destinations"][0]["categories"]["user_data"]["notes"]))
+        self.assertTrue(os.path.isfile(copy))
+        self.assertTrue(bm.verify_destination(self.cfg, self.cfg["destinations"][0])["ok"])
+        with self.assertRaises(bc.ConfigError):
+            bc.apply_photos(self.cfg, "maybe")
+
+    def test_photos_restore_never_merges_into_existing_library(self):
+        lib = f"{self.home}/Pictures/P.photoslibrary"
+        write(f"{lib}/database/Photos.sqlite", "old")
+        bm.run_backup(self.cfg)
+        write(f"{lib}/database/Photos.sqlite", "new mac")
+        out = f"{self.home}/Pictures/P (Bushel restore).photoslibrary"
+        rm.restore(self.cfg, self.cfg["destinations"][0], categories=["user_data"], dry_run=True)
+        self.assertFalse(os.path.exists(out))
+        rm.restore(self.cfg, self.cfg["destinations"][0], categories=["user_data"])
+        self.assertEqual(read(f"{lib}/database/Photos.sqlite"), "new mac")
+        self.assertEqual(read(f"{out}/database/Photos.sqlite"), "old")
+        self.assertEqual(os.listdir(out), ["database"])  # no marker left behind
+        write(f"{out}/database/Photos.sqlite", "in use")
+        rm.restore(self.cfg, self.cfg["destinations"][0], categories=["user_data"])
+        self.assertEqual(read(f"{out}/database/Photos.sqlite"), "in use")
+
+    def test_priority_choice(self):
+        w = bm.wants_low_priority
+        self.assertFalse(w("low", False, False))            # manual
+        self.assertFalse(w("auto", True, True))             # first
+        self.assertTrue(w("auto", True, False, 5, 100))     # routine
+        self.assertFalse(w("auto", True, False, 5000, 100))
+        self.assertFalse(w("auto", True, False, 1, 1 << 40))
+        self.assertTrue(w("low", True, True, 5000))
+        self.assertFalse(w("normal", True, False))
+        with self.assertRaises(bc.ConfigError):
+            bc.apply_schedule(self.cfg, priority="turbo")
+
+    def test_scheduled_run_lowers_and_restores_priority(self):
+        with mock.patch.object(bm, "set_low_priority") as m, mock.patch.object(bs, "is_due", return_value=True):
+            bm.run_backup(self.cfg)
+            m.assert_not_called()
+            bm.run_backup(self.cfg, scheduled=True)
+        self.assertEqual([c.args[0] for c in m.call_args_list], [True, False])
+
+
 class TestBackupCLI(Sandbox):
     def cli(self, *args, stdin=None):
         return subprocess.run([os.path.join(REPO_ROOT, "bushel"), *args], capture_output=True, text=True,

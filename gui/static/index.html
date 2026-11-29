@@ -347,13 +347,17 @@
               <button class="btn btn-secondary" onclick="wizardProbe()">🧪 Test</button>
               <button class="btn btn-primary" onclick="wizardAddDest()">➕ Add to setup</button>
             </div>
-            <div id="wz-probe" class="info-box hidden"></div>
+            <p class="muted">For a NAS, macOS may ask to let Python access files on a network volume. Choose Allow, or backups will fail. Scheduled runs may ask separately.</p>
+          <div id="wz-probe" class="info-box hidden"></div>
             <div id="wz-dests" class="badge-list"></div>
           </div>
 
           <div class="wizard-step" data-step="1">
             <p class="muted">Software isn't copied: it's reinstalled from the inventory. <em>essentials</em> destinations only get essential categories.</p>
             <div id="wz-categories" class="checklist"></div>
+            <div class="form-group"><label for="wz-photos">Photos library</label>
+              <select id="wz-photos" class="input"><option value="include">include</option><option value="skip">skip</option></select>
+              <p id="wz-photos-help" class="muted"></p></div>
             <div class="form-group"><label for="wz-ws-roots">Workspace folders (one per line)</label>
               <textarea id="wz-ws-roots" class="input" rows="2"></textarea></div>
             <label class="toggle-row"><input type="checkbox" id="wz-ws-gitignore" /><span>Skip files ignored by each repo's <code>.gitignore</code></span></label>
@@ -461,6 +465,10 @@
             <label class="toggle-row"><input type="checkbox" id="bk-sch-enabled" /><span>Scheduled backups enabled</span></label>
             <label class="toggle-row"><input type="checkbox" id="bk-sch-catchup" /><span><strong>Catch up missed runs</strong> (run at login/wake and retry hourly)</span></label>
             <label class="toggle-row"><input type="checkbox" id="bk-sch-ac" /><span>Only run scheduled backups on AC power</span></label>
+            <div class="form-group"><label for="bk-sch-priority">Priority of scheduled runs</label>
+              <select id="bk-sch-priority" class="input">
+                <option value="auto">auto (normal when first or large, low when routine)</option><option value="normal">normal</option><option value="low">low</option>
+              </select></div>
             <p id="bk-sch-status" class="muted"></p>
             <div class="button-row">
               <button class="btn btn-primary" onclick="backupSaveSchedule()">✅ Save &amp; Load LaunchAgent</button>
@@ -488,6 +496,9 @@
             <label class="toggle-row"><input type="checkbox" id="bk-ws-gitignore" /><span>Respect each repository's <code>.gitignore</code></span></label>
             <div class="form-group"><label for="bk-ws-ignorefile">Per-folder ignore file name</label>
               <input id="bk-ws-ignorefile" class="input" placeholder=".bushelignore" /></div>
+            <div class="form-group"><label for="bk-photos">Photos library (saves when changed)</label>
+              <select id="bk-photos" class="input" onchange="backupSavePhotos()"><option value="include">include</option><option value="skip">skip</option></select>
+              <p id="bk-photos-help" class="muted"></p></div>
             <div class="button-row"><button class="btn btn-primary" onclick="backupSaveWorkspaces()">💾 Save Workspace Settings</button></div>
           </div>
 

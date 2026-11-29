@@ -816,6 +816,7 @@ function renderBackupTab() {
   document.getElementById("bk-sch-enabled").checked = !!sch.enabled;
   document.getElementById("bk-sch-catchup").checked = !!sch.catch_up;
   document.getElementById("bk-sch-ac").checked = !!sch.require_ac_power;
+  document.getElementById("bk-sch-priority").value = sch.priority || "auto";
   document.getElementById("bk-sch-status").textContent =
     `${st.schedule.description} • LaunchAgent ${st.schedule.installed ? "installed" : "not installed"}, ${st.schedule.loaded ? "loaded" : "not loaded"}`;
 
@@ -837,6 +838,8 @@ function renderBackupTab() {
   document.getElementById("bk-ws-roots").value = (ws.roots || []).join("\n");
   document.getElementById("bk-ws-gitignore").checked = !!ws.respect_gitignore;
   document.getElementById("bk-ws-ignorefile").value = ws.ignore_file || "";
+  document.getElementById("bk-photos").value = data.photos_library || "include";
+  document.getElementById("bk-photos-help").textContent = data.photos_help || "";
   document.getElementById("bk-excludes").value = (data.excludes || []).join("\n");
 
   renderSetupChecklist(data.setup);
@@ -940,6 +943,7 @@ async function backupSaveSchedule() {
       enabled: document.getElementById("bk-sch-enabled").checked,
       catch_up: document.getElementById("bk-sch-catchup").checked,
       require_ac_power: document.getElementById("bk-sch-ac").checked,
+      priority: document.getElementById("bk-sch-priority").value,
       install: true,
     },
     "Backup schedule saved & LaunchAgent updated."
@@ -974,6 +978,11 @@ async function backupSaveWorkspaces() {
     "Workspace settings saved."
   );
   if (res) loadBackupTab();
+}
+
+async function backupSavePhotos() {
+  const mode = document.getElementById("bk-photos").value;
+  if (await backupPost("/api/backup/photos", { mode }, "Photos library setting saved.")) loadBackupTab();
 }
 
 async function backupSaveExcludes() {
@@ -1059,6 +1068,8 @@ function wizardSeed(data) {
     .map((c) => `<label class="checklist-row"><input type="checkbox" data-wz-cat="${escapeHtml(c.id)}" ${c.enabled ? "checked" : ""} />
       <span><strong>${escapeHtml(c.id)}</strong> ${c.essential ? '<span class="pill pill-info">essential</span>' : ""} <span class="muted">${escapeHtml(c.label)}</span></span></label>`)
     .join("");
+  document.getElementById("wz-photos").value = data.photos_library || "include";
+  document.getElementById("wz-photos-help").textContent = data.photos_help || "";
   document.getElementById("wz-ws-roots").value = (cfg.workspaces.roots || []).join("\n");
   document.getElementById("wz-ws-gitignore").checked = !!cfg.workspaces.respect_gitignore;
   const sch = cfg.schedule;
@@ -1103,7 +1114,7 @@ async function wizardProbe() {
   const spec = wizardDestSpec();
   const box = document.getElementById("wz-probe");
   box.classList.remove("hidden");
-  box.textContent = `Testing ${spec.name}… (mounting a NAS can take a moment)`;
+  box.textContent = `Testing ${spec.name}… (a NAS can take up to 3 minutes; if macOS asks you to sign in, check behind other windows)`;
   const res = await apiPost("/api/backup/dest", Object.assign({ action: "probe" }, spec));
   if (res.error) {
     box.textContent = `❌ ${res.error}`;
@@ -1157,6 +1168,7 @@ function wizardPlan() {
       roots: document.getElementById("wz-ws-roots").value.split("\n").map((r) => r.trim()).filter(Boolean),
       respect_gitignore: document.getElementById("wz-ws-gitignore").checked,
     },
+    photos_library: document.getElementById("wz-photos").value,
     schedule,
     disable_secrets: document.getElementById("wz-no-secrets").checked,
   };

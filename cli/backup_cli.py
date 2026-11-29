@@ -173,10 +173,14 @@ def _human_verify(rs):
         if r.get("error"):
             print(f"❌ {r['name']}: {r['error']}")
             continue
-        print(f"{'✅' if r['ok'] else '⚠️ '} {r['name']}: {'in sync' if r['ok'] else str(r['drift']) + ' difference(s)'}")
+        bad = r.get("unreadable", 0)
+        print(f"{'✅' if r['ok'] else '⚠️ '} {r['name']}: {'in sync' if r['ok'] else str(r['drift']) + ' difference(s)'}"
+              + (f", {bad} location(s) could not be read" if bad else ""))
         for cat, c in r["categories"].items():
             print(f"   {cat:<14} {c['files']:>7} files  changed/missing {c['missing_or_changed']}  "
                   f"extra {c['extra']}  checksum {c['checksum_mismatch']}")
+            for u in c.get("unreadable", [])[:5]:
+                print(f"      could not read: {u}")
             for smp in c["samples"][:5]:
                 print(f"      {smp}")
         print(f"   secrets bundles: {', '.join(r.get('secrets_bundles', [])) or 'none'}")
@@ -341,6 +345,15 @@ def cmd_backup_workspaces(args):
     return _h("EXIT_OK")
 
 
+def cmd_backup_photos(args):
+    cfg = _load()
+    if args.mode and bc.apply_photos(cfg, args.mode):
+        _save(cfg)
+    out = {"photos_library": cfg["paths"]["photos_library"], "help": bc.PHOTOS_HELP}
+    _h("emit")(args, out, human=lambda o: print(f"🖼  Photos library: {o['photos_library']}\n   {o['help']}"))
+    return _h("EXIT_OK")
+
+
 def cmd_backup_excludes(args):
     bc.ensure_excludes_file()
     pats = bc.read_excludes()
@@ -406,7 +419,7 @@ def cmd_backup_dest(args):
                 raise _usage(str(e))
             _save(cfg)
         else:
-            r = bsu.test_destination(d)
+            r = bsu.test_destination(d, notify=lambda m: print(f"⏳ {m}", file=sys.stderr, flush=True))
 
             def human(x):
                 if x["ok"]:
@@ -448,10 +461,12 @@ def cmd_backup_schedule(args):
     changed = False
     try:
         if args.action == "set":
-            if not any(v is not None for v in (args.frequency, args.time, args.weekday, args.catch_up, args.ac_power)):
-                raise bc.ConfigError("Nothing to set (use --frequency, --time, --weekday, --catch-up, --ac-power).")
+            if not any(v is not None for v in (args.frequency, args.time, args.weekday, args.catch_up, args.ac_power,
+                                              args.priority)):
+                raise bc.ConfigError("Nothing to set (use --frequency, --time, --weekday, --catch-up, --ac-power, --priority).")
             bc.apply_schedule(cfg, frequency=args.frequency, time=args.time, weekday=args.weekday,
-                              catch_up=_on_off(args.catch_up), require_ac_power=_on_off(args.ac_power))
+                              catch_up=_on_off(args.catch_up), require_ac_power=_on_off(args.ac_power),
+                              priority=args.priority)
             changed = True  # always (re)install after an explicit set
         elif args.action in ("enable", "disable"):
             bc.apply_schedule(cfg, enabled=args.action == "enable")
@@ -478,7 +493,8 @@ def cmd_backup_schedule(args):
         print(f"   LaunchAgent {bs.LABEL}: {'🟢 loaded' if s['loaded'] else '🔴 not loaded'}"
               f"{'' if s['installed'] else ' (not installed — run `bushel backup schedule install`)'}")
         print(f"   Catch-up missed runs: {'on' if s['catch_up'] else 'off'}   "
-              f"Require AC power: {'on' if s['require_ac_power'] else 'off'}")
+              f"Require AC power: {'on' if s['require_ac_power'] else 'off'}   "
+              f"Priority: {s['priority']}")
         print(f"   Log: {s['log_file']}")
 
     _h("emit")(args, out, human=human)
@@ -566,6 +582,8 @@ def cmd_backup_setup(args):
                                  "profile": args.profile}]
     if args.passphrase_stdin:
         plan["passphrase"] = sys.stdin.readline().rstrip("\n")
+    if args.photos:
+        plan["photos_library"] = args.photos
     if args.no_secrets:
         plan["disable_secrets"] = True
     sch = {k: v for k, v in (("frequency", args.frequency), ("time", args.time), ("weekday", args.weekday),
@@ -576,7 +594,9 @@ def cmd_backup_setup(args):
         plan["schedule"] = sch
     try:
         if args.dest_type and args.test:
-            r = bsu.test_destination(bsu.build_destination(plan["destinations"][0]))
+            r = bsu.test_destination(
+                bsu.build_destination(plan["destinations"][0]),
+                notify=lambda m: print(f"⏳ {m}", file=sys.stderr, flush=True))
             if not r["ok"]:
                 raise _h("CLIError")(f"Destination test failed: {r['message']}", _h("EXIT_ENV"))
         out = bsu.run_noninteractive(plan, run=args.run, progress=_progress(args))
@@ -665,6 +685,7 @@ def register(subparsers, common, helpers):
     p.add_argument("--profile", choices=list(bc.VALID_PROFILES))
     p.add_argument("--test", action="store_true", help="Test the destination first; abort if unreachable")
     p.add_argument("--passphrase-stdin", action="store_true", help="Read the secrets passphrase from stdin")
+    p.add_argument("--photos", choices=list(bc.PHOTOS_MODES), help="Photos library: include (default) or skip")
     p.add_argument("--no-secrets", action="store_true", help="Turn the secrets category off")
     p.add_argument("--frequency", choices=list(bc.VALID_FREQUENCIES))
     p.add_argument("--time", help="Run time (02:00, 9pm)")
@@ -704,6 +725,9 @@ def register(subparsers, common, helpers):
     p.add_argument("--add-root", action="append", metavar="PATH")
     p.add_argument("--remove-root", action="append", metavar="PATH")
 
+    p = add("photos", "Include the Photos library in backups, or skip it", cmd_backup_photos)
+    p.add_argument("mode", nargs="?", choices=list(bc.PHOTOS_MODES), help="Omit to show the current choice")
+
     p = add("excludes", "Dependency/build folder excludes (~/.config/bushel/backup-excludes)", cmd_backup_excludes)
     p.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove", "reset", "path"])
     p.add_argument("patterns", nargs="*", help="Gitignore-style patterns, e.g. node_modules/ '*.log'")
@@ -724,6 +748,8 @@ def register(subparsers, common, helpers):
     p.add_argument("--weekday", help="Weekly: 0-6 (0=Sunday) or a day name")
     p.add_argument("--catch-up", choices=["on", "off"], help="Run missed backups as soon as possible (default on)")
     p.add_argument("--ac-power", choices=["on", "off"], help="Only run scheduled backups on AC power")
+    p.add_argument("--priority", choices=list(bc.VALID_PRIORITIES),
+                   help="Scheduled runs: auto (normal when first/large, low when routine), normal or low")
     p.add_argument("--lines", type=int, default=40, help="log: lines to show")
 
     p = add("secrets", "Encrypted secrets bundle: passphrase & file list", cmd_backup_secrets)

@@ -26,6 +26,11 @@ CONFIG_FILENAME = "backup.toml"
 EXCLUDES_FILENAME = "backup-excludes"
 
 VALID_FREQUENCIES = ("hourly", "daily", "weekly")
+PHOTOS_MODES = ("include", "skip")
+PHOTOS_SUFFIX = ".photoslibrary"
+PHOTOS_HELP = ("include backs up the Photos library as it is on this Mac. skip leaves it out: choose it only if "
+               "your photos are fully synced to iCloud Photos or copied elsewhere. iCloud is sync, not a backup.")
+VALID_PRIORITIES = ("auto", "normal", "low")
 VALID_DEST_TYPES = ("smb", "folder")
 VALID_PROFILES = ("full", "essentials")
 CATEGORY_IDS = ("inventory", "dotfiles", "app_configs", "secrets", "user_data", "workspaces", "shell_history")
@@ -109,6 +114,7 @@ DEFAULT_CONFIG = {
         "weekday": 0,
         "catch_up": True,
         "require_ac_power": False,
+        "priority": "auto",
     },
     "categories": {cid: True for cid in CATEGORY_IDS},
     "workspaces": {
@@ -209,6 +215,8 @@ DEFAULT_CONFIG = {
         "user_data": ["Desktop", "Documents", "Pictures", "Music", "Movies"],
         # Skip Desktop/Documents when iCloud "Desktop & Documents Folders" already syncs them
         "skip_icloud_synced": True,
+        # Photos libraries: include | skip (`bushel backup photos`). Never skipped automatically.
+        "photos_library": "include",
         "shell_history": [".zsh_history", ".bash_history"],
         # Home-relative paths/globs never backed up (in addition to backup-excludes)
         "exclude": [
@@ -307,10 +315,14 @@ def validate_config(cfg):
     sch = cfg["schedule"]
     if sch.get("frequency") not in VALID_FREQUENCIES:
         raise ConfigError(f"schedule.frequency must be one of {', '.join(VALID_FREQUENCIES)}")
+    if sch.get("priority", "auto") not in VALID_PRIORITIES:
+        raise ConfigError(f"schedule.priority must be one of {', '.join(VALID_PRIORITIES)}")
     for key, lo, hi in (("hour", 0, 23), ("minute", 0, 59), ("weekday", 0, 6)):
         v = sch.get(key)
         if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
             raise ConfigError(f"schedule.{key} must be an integer {lo}-{hi}")
+    if cfg["paths"].get("photos_library", "include") not in PHOTOS_MODES:
+        raise ConfigError(f"paths.photos_library must be one of {', '.join(PHOTOS_MODES)}")
     for cid in cfg["categories"]:
         if cid not in CATEGORY_IDS:
             raise ConfigError(f"Unknown category '{cid}' (valid: {', '.join(CATEGORY_IDS)})")
@@ -424,6 +436,8 @@ SECTION_DOCS = {
         "# weekday (weekly only): 0=Sunday ... 6=Saturday. hour/minute are local time.",
         "# catch_up: if the Mac was off/asleep or a destination was unreachable at the",
         "#   scheduled time, back up as soon as possible afterwards (checked hourly and at login).",
+        "# priority (scheduled runs only; manual runs are always normal): auto | normal | low.",
+        "#   auto = normal for a first or large backup, low (throttled by macOS) for small routine ones.",
     ],
     "categories": ["# What gets backed up. Destinations with profile = \"essentials\" only receive",
                    "# inventory, dotfiles, app_configs, secrets and shell_history."],
@@ -575,7 +589,7 @@ def parse_weekday(value):
 
 
 def apply_schedule(cfg, frequency=None, time=None, weekday=None, catch_up=None, require_ac_power=None,
-                   enabled=None):
+                   enabled=None, priority=None):
     """Update cfg['schedule'] in place; returns True when something changed."""
     from schedule_manager import parse_time_input
 
@@ -592,11 +606,24 @@ def apply_schedule(cfg, frequency=None, time=None, weekday=None, catch_up=None, 
         sch["hour"], sch["minute"] = parsed
     if weekday not in (None, ""):
         sch["weekday"] = parse_weekday(weekday)
+    if priority is not None:
+        if priority not in VALID_PRIORITIES:
+            raise ConfigError(f"Priority must be one of {', '.join(VALID_PRIORITIES)}")
+        sch["priority"] = priority
     for key, val in (("catch_up", catch_up), ("require_ac_power", require_ac_power), ("enabled", enabled)):
         if val is not None:
             sch[key] = bool(val)
     validate_config(cfg)
     return sch != before
+
+
+def apply_photos(cfg, mode):
+    """Set whether Photos libraries are backed up; returns True when something changed."""
+    if mode not in PHOTOS_MODES:
+        raise ConfigError(f"Photos library must be one of {', '.join(PHOTOS_MODES)}")
+    changed = cfg["paths"].get("photos_library") != mode
+    cfg["paths"]["photos_library"] = mode
+    return changed
 
 
 def apply_workspaces(cfg, respect_gitignore=None, ignore_file=None, add_roots=(), remove_roots=(), roots=None):

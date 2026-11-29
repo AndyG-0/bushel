@@ -117,6 +117,8 @@ def overview():
     return {
         "status": st,
         "config": {k: cfg[k] for k in ("machine_id", "schedule", "categories", "workspaces", "destinations")},
+        "photos_library": cfg["paths"]["photos_library"],
+        "photos_help": bc.PHOTOS_HELP,
         "secrets": {"paths": cfg["secrets"]["paths"], "file_patterns": cfg["secrets"]["file_patterns"]},
         "categories": bc.category_rows(cfg),
         "excludes": bc.read_excludes() if os.path.exists(bc.get_excludes_path()) else [],
@@ -226,7 +228,7 @@ def handle_post(path, body):
         pw = body.get("passphrase")
         if pw and "confirm" in body and pw != body.get("confirm"):
             raise ApiError("Passphrases don't match.")
-        plan = {k: body[k] for k in ("destinations", "categories", "workspaces", "passphrase", "disable_secrets",
+        plan = {k: body[k] for k in ("destinations", "categories", "workspaces", "photos_library", "passphrase", "disable_secrets",
                                      "schedule") if body.get(k) not in (None, "", [], {})}
         try:
             res = bsu.apply_setup(plan, install_schedule=bool(body.get("install_schedule", True)))
@@ -245,9 +247,9 @@ def handle_post(path, body):
             d = bsu.build_destination(body)
         except bsu.SetupError as e:
             raise ApiError(str(e))
-        r = bsu.test_destination(d)
-        return {"ok": True, "test": r, "destination": d,
-                "existing": bsu.existing_backups(d) if r.get("ok") else []}
+        # notify: someone is at the GUI, so allow time for the macOS sign-in window
+        r = bsu.test_destination(d, notify=lambda m: None, scan=True)
+        return {"ok": True, "test": r, "destination": d, "existing": r.pop("machines", [])}
 
     if path == "/api/backup/dest":
         cfg = _cfg()
@@ -268,7 +270,8 @@ def handle_post(path, body):
                                       keep_changed_days=body.get("keep_changed_days"),
                                       url=body.get("url"), path=body.get("path"))
             elif action == "test":
-                return {"ok": True, "test": bsu.test_destination(bc.get_destination(cfg, name))}
+                return {"ok": True, "test": bsu.test_destination(bc.get_destination(cfg, name),
+                                                                notify=lambda m: None)}
             else:
                 raise ApiError("action must be add, remove, enable, disable, set, test or probe")
         except bc.ConfigError as e:
@@ -281,7 +284,8 @@ def handle_post(path, body):
         try:
             bc.apply_schedule(cfg, frequency=body.get("frequency"), time=body.get("time"),
                               weekday=body.get("weekday"), catch_up=body.get("catch_up"),
-                              require_ac_power=body.get("require_ac_power"), enabled=body.get("enabled"))
+                              require_ac_power=body.get("require_ac_power"), enabled=body.get("enabled"),
+                              priority=body.get("priority"))
         except bc.ConfigError as e:
             raise ApiError(str(e))
         _save(cfg)
@@ -310,6 +314,15 @@ def handle_post(path, body):
             raise ApiError(str(e))
         _save(cfg)
         return {"ok": True, "workspaces": cfg["workspaces"]}
+
+    if path == "/api/backup/photos":
+        cfg = _cfg()
+        try:
+            bc.apply_photos(cfg, body.get("mode"))
+        except bc.ConfigError as e:
+            raise ApiError(str(e))
+        _save(cfg)
+        return {"ok": True, "photos_library": cfg["paths"]["photos_library"]}
 
     if path == "/api/backup/excludes":
         bc.ensure_excludes_file()

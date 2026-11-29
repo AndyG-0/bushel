@@ -199,6 +199,8 @@ Bushel backs up **what can't be reinstalled** and records **what can**, so a new
 - `bushel backup setup --status` prints the checklist (exit code 1 while incomplete). If the destination already holds a backup for some machine, the wizard says so and points you at restore instead.
 - Scheduled runs use the installed `~/.local/bin/bushel` when its active channel includes backup support, otherwise the checkout that installed the schedule.
 
+**Network volumes:** the first time Bushel uses a NAS, macOS may ask to let Python (or your terminal) access files on a network volume. Choose **Allow**; scheduled runs may ask separately. If you denied it, use **System Settings → Privacy & Security → Files & Folders → Network Volumes**. A Python upgrade can make macOS ask again.
+
 **Configuration** lives outside the repo in `~/.config/bushel/` (override with `BUSHEL_CONFIG_DIR`):
 - `backup.toml`: destinations, schedule, categories, workspace roots, extra paths (`bushel backup config edit`).
 - `backup-excludes`: gitignore-style list of well-known dependency folders (`node_modules/`, `.venv/`, `target/`, `DerivedData/`, …), pre-filled and editable (`bushel backup excludes add|remove|reset`).
@@ -219,10 +221,18 @@ bushel backup dest test nas
 ```
 Each destination holds `<machine>/current/` (a mirror), `<machine>/changed/<date>/` (replaced or deleted files, kept for `keep_changed_days`), `<machine>/secrets/` (encrypted bundles) and `manifest.json`.
 
-**Schedule:** `bushel backup schedule set --frequency daily|weekly|hourly --time 02:00 [--weekday sun] [--catch-up on|off] [--ac-power on|off]`, then `bushel backup schedule install`.
+**Schedule:** `bushel backup schedule set --frequency daily|weekly|hourly --time 02:00 [--weekday sun] [--catch-up on|off] [--ac-power on|off] [--priority auto|normal|low]`, then `bushel backup schedule install`.
 - The LaunchAgent `io.bushel.backup` fires at the scheduled time, at login, and hourly.
 - A backup only runs when one is actually due.
 - With **catch-up** (on by default), a run missed because the Mac was off or asleep, or the NAS was unreachable, happens as soon as possible afterwards.
+- **Priority** applies to scheduled runs only. `auto` (default) runs at normal speed for a first or large backup and lets macOS throttle small routine ones. Manual runs are always normal.
+
+**Incomplete backups:** a folder macOS won't let Bushel read is listed, the run is marked `partial`, `verify` fails, and earlier copies at the destination are kept (never treated as deleted). Scheduled runs use the LaunchAgent's Python, which can have fewer privacy permissions than your Terminal. Either grant that Python access (Full Disk Access applies to every script it runs), or exclude the folder in `paths.exclude`. 
+
+**Photos library:** `bushel backup photos include|skip` (also in the setup wizard, GUI and TUI **[H]**). Bushel never skips it on its own.
+- `include` (default) backs up what is on this Mac. With iCloud Photos' *Optimize Mac Storage*, many originals are only in iCloud, so they are not in this backup. To include them, choose *Download Originals to this Mac* in Photos first (needs the disk space). Quit Photos while backing up.
+- `skip` leaves it out, and copies already at the destination are kept. Choose it only if everything is in iCloud Photos or copied elsewhere. iCloud is sync, not a backup: deleting a photo deletes it on every device.
+- Restore puts a library beside any existing one, as `<name> (Bushel restore).photoslibrary`, and never merges the two.
 
 The same features are in the GUI (**💾 Backup & Restore** tab, plus an Overview card) and the TUI (screen **[7]**).
 
