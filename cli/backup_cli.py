@@ -9,6 +9,7 @@ import ``main`` (which runs as ``__main__``).
 
 import getpass
 import os
+import shlex
 import subprocess
 import sys
 
@@ -16,6 +17,7 @@ import backup_config as bc
 import backup_manager as bm
 import backup_schedule as bs
 import backup_setup as bsu
+import doctor
 
 H = {}  # injected helpers: emit, info, err, CLIError, output_mode, is_quiet, split, EXIT_*
 
@@ -95,6 +97,14 @@ def _human_status(s):
         print(f"   {d['target']}")
         if d["status"] not in ("ok", "never") and d["message"]:
             print(f"   {d['message']}")
+    for u in s.get("undecided", []):
+        print(f"❓ Needs a decision: {u['path']} ({bm.human_bytes(u['bytes'])}) is not backed up. "
+              f"bushel backup home include|exclude {shlex.quote(u['path'])}")
+    if not s.get("home_enabled", True):
+        print("💡 The rest of your home folder is not backed up. Preview: bushel backup home scan; "
+              "turn it on: bushel backup home enable")
+    if s.get("state_source") == "installed Bushel":
+        print("ℹ️  Run history shown is the installed Bushel's; this is a development checkout.")
     if s.get("running"):
         print("🔄 A backup is running right now.")
     print("=" * 78)
@@ -152,11 +162,45 @@ def cmd_backup_run(args):
             _h("info")(args, f"ℹ️  {e}")
             return _h("EXIT_OK")
         raise _h("CLIError")(str(e), _h("EXIT_FAILURE"))
+    if args.scheduled:
+        _scheduled_alerts(cfg, args)
+        if r.get("message") == "Nothing due.":
+            return _h("EXIT_OK")  # checked hourly; logging each check would bury the real runs
     _h("emit")(args, r, human=_human_run)
     if args.scheduled:
         # A missed destination is retried on the next hourly tick; don't make launchd think we crashed.
         return _h("EXIT_OK")
     return _h("EXIT_OK") if r["success"] else _h("EXIT_FAILURE")
+
+
+def _scheduled_alerts(cfg, args):
+    if bm.is_running():
+        return  # that run owns the state file and raises its own alerts
+    try:
+        state = bm.load_state()
+        before = state.get("alerts")
+        doctor.alerts(cfg, state)
+        if state.get("alerts") != before:
+            bm.save_state(state)
+    except Exception as e:  # a failed alert must never fail a backup
+        _h("err")(f"could not send alerts: {e}")
+
+
+def cmd_doctor(args):
+    if args.no_alerts or args.alerts:
+        cfg = _load()
+        cfg["alerts"]["enabled"] = bool(args.alerts)
+        _save(cfg)
+        _h("info")(args, f"Backup alerts {'on' if args.alerts else 'off'}")
+        return _h("EXIT_OK")
+    res = doctor.run(destinations=not args.quick, progress=_progress(args))
+    _h("emit")(args, res, human=doctor.print_human, plain=_plain_doctor)
+    return res["exit_code"]
+
+
+def _plain_doctor(res):
+    for c in res["checks"]:
+        print("\t".join((c["status"], c["id"], c["detail"], c["fix"])))
 
 
 def _dest_list(cfg, names):
@@ -174,16 +218,31 @@ def _human_verify(rs):
             print(f"❌ {r['name']}: {r['error']}")
             continue
         bad = r.get("unreadable", 0)
-        print(f"{'✅' if r['ok'] else '⚠️ '} {r['name']}: {'in sync' if r['ok'] else str(r['drift']) + ' difference(s)'}"
-              + (f", {bad} location(s) could not be read" if bad else ""))
+        head = "in sync" if r["ok"] else f"{r['problems']} problem(s)"
+        print(f"{'✅' if r['ok'] else '⚠️ '} {r['name']}: {head}"
+              + (f", {bad} location(s) could not be read" if bad else "")
+              + (f" (last backup {r['last_backup']})" if r.get("last_backup") else ""))
         for cat, c in r["categories"].items():
-            print(f"   {cat:<14} {c['files']:>7} files  changed/missing {c['missing_or_changed']}  "
-                  f"extra {c['extra']}  checksum {c['checksum_mismatch']}")
+            print(f"   {cat:<14} {c['files']:>7} files  missing {c['missing_or_changed']}  "
+                  f"edited since {c['changed_since_backup']}  extra {c['extra']}  checksum {c['checksum_mismatch']}")
             for u in c.get("unreadable", [])[:5]:
                 print(f"      could not read: {u}")
-            for smp in c["samples"][:5]:
+            for smp in c["samples"][:5] + c.get("error_samples", []):
                 print(f"      {smp}")
         print(f"   secrets bundles: {', '.join(r.get('secrets_bundles', [])) or 'none'}")
+
+
+def _plain_verify(rs):
+    """One tab-separated line per category: destination, category, files, missing, edited, extra, checksum, unreadable."""
+    for r in rs:
+        if r.get("error"):
+            print(f"{r['name']}\terror\t{r['error']}")
+            continue
+        for cat, c in r["categories"].items():
+            print("\t".join(str(x) for x in (r["name"], cat, c["files"], c["missing_or_changed"],
+                                             c["changed_since_backup"], c["extra"], c["checksum_mismatch"],
+                                             len(c["unreadable"]))))
+        print(f"{r['name']}\tresult\t{'ok' if r['ok'] else 'problems'}")
 
 
 def cmd_backup_verify(args):
@@ -198,7 +257,7 @@ def cmd_backup_verify(args):
         except bm.BackupError as e:
             results.append({"name": d["name"], "ok": False, "error": str(e)})
 
-    _h("emit")(args, results, human=_human_verify)
+    _h("emit")(args, results, human=_human_verify, plain=_plain_verify)
     return _h("EXIT_OK") if all(r.get("ok") for r in results) else _h("EXIT_FAILURE")
 
 
@@ -321,6 +380,49 @@ def cmd_backup_category(args):
             print(f"{r['id']}\t{'true' if r['enabled'] else 'false'}")
 
     _h("emit")(args, rows, human=human, plain=plain)
+    return _h("EXIT_OK")
+
+
+def _human_home(r):
+    print(f"Home folder backup: {'on' if r['enabled'] else 'off'}  "
+          f"(undecided items over {bm.human_bytes(r['limit_mb'] << 20)} are not copied)")
+    scan = r.get("scan")
+    if scan:
+        print(f"Would back up {scan['files']} files, {bm.human_bytes(scan['bytes'])}, "
+              f"and put {len(scan['secrets'])} file(s) in the encrypted bundle:")
+        for i in scan["items"]:
+            print(f"   {bm.human_bytes(i['bytes']):>10} {i['files']:>8}  {i['path']}")
+        for p in scan["unreadable"]:
+            print(f"   ⚠️  could not read {p}")
+    for u in r["undecided"]:
+        print(f"❓ Needs a decision: {u['path']}  {bm.human_bytes(u['bytes'])}, {u['files']} files")
+    for k in ("include", "exclude"):
+        if r[k]:
+            print(f"Always {k}d: {', '.join(r[k])}")
+
+
+def cmd_backup_home(args):
+    cfg = _load()
+    if args.action in ("include", "exclude"):
+        if not args.items:
+            raise _usage(f"Which item? e.g. bushel backup home {args.action} FOLDER")
+        try:
+            bc.decide_home(cfg, args.items, args.action == "include")
+        except bc.ConfigError as e:
+            raise _usage(str(e))
+        _save(cfg)
+    elif args.items:
+        raise _usage(f"'{args.action}' takes no items")
+    elif args.action in ("enable", "disable"):
+        _save(bc.set_categories(cfg, ["home"], args.action == "enable"))
+    out = {"enabled": bool(cfg["categories"]["home"]), "limit_mb": cfg["home"]["limit_mb"],
+           "include": cfg["home"]["include"], "exclude": cfg["home"]["exclude"]}
+    if args.action == "scan":
+        out["scan"] = bm.scan_home(cfg, progress=_progress(args))
+        out["undecided"] = out["scan"]["undecided"]
+    else:
+        out["undecided"] = bm.undecided_items(cfg, bm.display_state()[0])
+    _h("emit")(args, out, human=_human_home)
     return _h("EXIT_OK")
 
 
@@ -630,8 +732,25 @@ def cmd_restore(args):
                                                for m in o["machines"]] or print("No backups found."))
         return _h("EXIT_OK")
 
-    passphrase = None
     cats = _h("split")(args.category) or None
+    if args.to and not args.path:
+        raise _usage("--to goes with --path")
+    if args.path:
+        if not cats or len(cats) != 1:
+            raise _usage("--path needs exactly one --category, e.g. --category workspaces --path workspaces/app/.env")
+        home = bc.home_dir() + os.sep  # the shell expands ~
+        paths = [p[len(home):] if p.startswith(home) else p for p in args.path]
+        try:
+            r = rm.restore_paths(cfg, source, cats[0], paths, machine_id=args.machine, to=args.to,
+                                 dry_run=args.dry_run, overwrite=args.overwrite, progress=_progress(args))
+        except (bc.ConfigError, rm.RestoreError) as e:
+            raise _h("CLIError")(str(e), _h("EXIT_FAILURE"))
+        except bm.BackupError as e:
+            raise _h("CLIError")(str(e), _h("EXIT_ENV"))
+        _h("emit")(args, r, human=rm.print_paths_human)
+        return _h("EXIT_OK") if r["success"] else _h("EXIT_FAILURE")
+
+    passphrase = None
     wants_secrets = (cats is None or "secrets" in cats) and not args.dry_run and not args.no_secrets
     if wants_secrets:
         if args.passphrase_stdin:
@@ -663,6 +782,14 @@ def cmd_restore(args):
 # --------------------------------------------------------------------------
 def register(subparsers, common, helpers):
     H.update(helpers)
+
+    p = subparsers.add_parser("doctor", help="Test whether a restore would work (exit 0 ok, 1 warnings, 2 problems)",
+                              parents=[common])
+    p.set_defaults(func=cmd_doctor)
+    p.add_argument("--quick", action="store_true", help="Skip what needs the backup destinations")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--alerts", action="store_true", help="Turn notifications about backup problems on")
+    g.add_argument("--no-alerts", action="store_true", help="Turn them off")
 
     bp = subparsers.add_parser("backup", help="Targeted backup: configs, secrets (encrypted), inventory & workspaces",
                                parents=[common])
@@ -720,6 +847,11 @@ def register(subparsers, common, helpers):
     p.add_argument("action", nargs="?", default="list", choices=["list", "enable", "disable"])
     p.add_argument("ids", nargs="*", help="Category IDs or 'all'")
 
+    p = add("home", "The rest of the home folder: preview sizes, decide about large items", cmd_backup_home)
+    p.add_argument("action", nargs="?", default="list",
+                   choices=["list", "scan", "enable", "disable", "include", "exclude"])
+    p.add_argument("items", nargs="*", help="include/exclude: files or folders in your home folder")
+
     p = add("workspaces", "Workspace roots, .gitignore toggle and per-folder ignore file", cmd_backup_workspaces)
     p.add_argument("--gitignore", choices=["on", "off"], 
                    help="Honor .gitignore inside git repositories (on = Yes, off = No). " + bc.GITIGNORE_HELP)
@@ -766,6 +898,9 @@ def register(subparsers, common, helpers):
     rp.add_argument("--machine", "-m", help="Machine ID to restore (default: the only/most recent one)")
     rp.add_argument("--category", "-c", action="append", metavar="ID", help=f"Only these: {', '.join(bc.CATEGORY_IDS)}")
     rp.add_argument("--dry-run", action="store_true", help="Show the restore plan without changing anything")
+    rp.add_argument("--path", action="append", metavar="PATH",
+                    help="Only this file or folder of the one --category given (relative to home; repeatable)")
+    rp.add_argument("--to", metavar="FOLDER", help="With --path: copy into this folder instead of putting it back")
     rp.add_argument("--no-install", action="store_true", help="Don't reinstall software from the inventory")
     rp.add_argument("--no-secrets", action="store_true", help="Skip the encrypted secrets bundle")
     rp.add_argument("--passphrase-stdin", action="store_true", help="Read the secrets passphrase from stdin")

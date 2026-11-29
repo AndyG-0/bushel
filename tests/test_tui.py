@@ -443,6 +443,96 @@ class TestTUINavigation(unittest.TestCase):
             self.tui_app.draw_logs_screen()
 
 
+class FakeScreen:
+    """Records what is drawn, by terminal column."""
+
+    def __init__(self, rows, cols):
+        self.size = (rows, cols)
+        self.keys = []
+        self.clear()
+
+    def clear(self):
+        self.lines = [""] * self.size[0]
+
+    def getmaxyx(self):
+        return self.size
+
+    def addstr(self, y, x, text, attr=0):
+        from cli.tui import display_width
+
+        line = self.lines[y]
+        self.lines[y] = line + " " * (x - display_width(line)) + text
+
+    def getch(self):
+        return self.keys.pop(0)
+
+    def refresh(self):
+        pass
+
+
+class TestTUILayout(unittest.TestCase):
+    """Every screen at two sizes: all keys visible, nothing wider than the window."""
+
+    def test_no_key_is_cut_off_at_any_size(self):
+        from cli import tui
+
+        self.maxDiff = None
+        TestTUINavigation.setUp(self)
+        app = self.tui_app
+        app.backup_data = None
+        draws = {"MAIN_MENU": app.draw_main_menu, "STORAGE": app.draw_storage_screen, "UPGRADES": app.draw_upgrade_screen,
+                 "BLUEPRINT": app.draw_blueprint_screen, "OPTIONAL": app.draw_optional_screen,
+                 "CHANNELS": app.draw_channels_screen, "LOGS": app.draw_logs_screen, "BACKUP": app.draw_backup_screen,
+                 "OVERVIEW": app.draw_overview_screen}
+        self.assertEqual(set(draws), set(tui.SCREEN_KEYS))
+        with tempfile.TemporaryDirectory() as t, patch.dict(os.environ, {
+                "HOME": t, "BUSHEL_CONFIG_DIR": os.path.join(t, "c"), "BUSHEL_STATE_DIR": os.path.join(t, "s")}), \
+                patch("cli.tui.get_full_catalog_summary", return_value=self.sample_catalog), \
+                patch("cli.tui.get_channel_status", return_value=self.sample_channel):
+            for size in ((24, 80), (40, 120)):
+                app.stdscr = scr = FakeScreen(*size)
+                for name, draw in draws.items():
+                    with self.subTest(screen=name, size=size):
+                        app.current_screen = name
+                        app.status_msg = tui.SCREEN_TIPS[name]
+                        draw()
+                        text = "\n".join(scr.lines)
+                        for key, short, _ in tui.SCREEN_KEYS[name]:
+                            self.assertIn(f"[{key}] {short}", text)
+                        self.assertIn("[?] Help", text)
+                        self.assertIn(tui.SCREEN_TIPS[name], text)
+                        for line in scr.lines:
+                            self.assertLess(tui.display_width(line), size[1], line)
+
+    def test_help_lists_every_key(self):
+        from cli import tui
+
+        TestTUINavigation.setUp(self)
+        app = self.tui_app
+        app.stdscr = scr = FakeScreen(40, 120)
+        app.current_screen = app.SCREEN_BACKUP
+        scr.keys = [ord("z")]
+        app.show_help()
+        for key, short, text in tui.SCREEN_KEYS["BACKUP"]:
+            self.assertIn(text, "\n".join(scr.lines))
+
+    def test_documented_backup_keys_have_a_handler(self):
+        import inspect
+        from cli import tui
+
+        src = inspect.getsource(tui.MacSuiteTUI.handle_backup_key)
+        for key, _, _ in tui.SCREEN_KEYS["BACKUP"]:
+            k = {"Space": " "}.get(key, key)
+            self.assertTrue(f'"{k.lower()}":' in src or f'ord("{k.lower()}")' in src, key)
+
+    def test_width(self):
+        from cli.tui import clip, display_width, pad
+
+        self.assertEqual(display_width("💾 a"), 4)
+        self.assertEqual(display_width(clip("💾💾💾💾", 5)), 5)
+        self.assertEqual(display_width(pad("💾", 6)), 6)
+
+
 class TestTUIBackupScreen(unittest.TestCase):
     """Screen [7] Backup & Restore, sandboxed in a temp HOME/config/state."""
 
@@ -542,7 +632,7 @@ class TestTUIBackupScreen(unittest.TestCase):
             self.assertIn("[U]", sub)
         answers = [
             "", "folder", self.dest, "", "", "", "",   # add dest (default name/profile), test it, no more
-            "n", "n", "y", "n", "n", "n", "n", "n",    # pick categories: dotfiles only (secrets off)
+            "n", "n", "y", "n", "n", "n", "n", "n", "n",  # pick categories: dotfiles only (secrets off)
             "", "9pm", "",                             # schedule: daily 21:00, catch-up on
             "", "",                                    # no audit, first backup: full
             "",                                        # [Enter] back to the screen

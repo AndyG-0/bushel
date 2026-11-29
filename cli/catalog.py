@@ -6,13 +6,17 @@ and optional software catalog, with live installation detection and configuratio
 """
 
 import os
-import re
 import shutil
 import subprocess
+import sys
 
 CLI_DIR = os.path.dirname(os.path.abspath(__file__))
+if CLI_DIR not in sys.path:
+    sys.path.insert(0, CLI_DIR)
+
+import user_settings  # noqa: E402
+
 WORKSPACE_DIR = os.path.dirname(CLI_DIR)
-VARS_FILE = os.path.join(WORKSPACE_DIR, "group_vars", "all.yml")
 HOME = os.path.expanduser("~")
 
 # ==============================================================================
@@ -485,82 +489,20 @@ def is_optional_item_installed(item, installed_casks=None):
 
 
 def get_enabled_optional_ids(vars_file=None):
-    """Read optional_packages_enabled list from group_vars/all.yml."""
-    target_file = vars_file or VARS_FILE
-    if not os.path.exists(target_file):
-        return []
-    try:
-        with open(target_file, "r", encoding="utf-8") as f:
-            lines = f.readlines()
-
-        enabled = []
-        in_block = False
-        for line in lines:
-            stripped = line.strip()
-            if stripped.startswith("optional_packages_enabled:"):
-                in_block = True
-                if stripped.endswith("[]"):
-                    return []
-                continue
-            if in_block:
-                if stripped.startswith("- "):
-                    val = stripped[2:].split("#")[0].strip().strip('"').strip("'")
-                    if val:
-                        enabled.append(val)
-                elif stripped and not stripped.startswith("#"):
-                    break
-        return enabled
-    except Exception:
-        return []
+    """Read the optional_packages_enabled list (defaults plus user settings)."""
+    ids = user_settings.load(vars_file).get("optional_packages_enabled") or []
+    return [str(x) for x in ids] if isinstance(ids, list) else []
 
 
 def set_enabled_optional_ids(enabled_ids, vars_file=None):
-    """Persist optional_packages_enabled list in group_vars/all.yml."""
-    target_file = vars_file or VARS_FILE
-    if not os.path.exists(target_file):
-        return False
-
+    """Save the optional_packages_enabled list in the user's settings."""
     clean_ids = list(dict.fromkeys(str(x).strip() for x in enabled_ids if str(x).strip()))
-    with open(target_file, "r", encoding="utf-8") as f:
-        lines = f.readlines()
-
-    new_lines = []
-    in_block = False
-    replaced = False
-
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("optional_packages_enabled:"):
-            in_block = True
-            replaced = True
-            if clean_ids:
-                new_lines.append("optional_packages_enabled:\n")
-                for pkg_id in clean_ids:
-                    new_lines.append(f"  - {pkg_id}\n")
-            else:
-                new_lines.append("optional_packages_enabled: []\n")
-            continue
-
-        if in_block:
-            if stripped.startswith("- "):
-                continue
-            else:
-                in_block = False
-
-        new_lines.append(line)
-
-    if not replaced:
-        new_lines.append("\noptional_packages_enabled:\n")
-        for pkg_id in clean_ids:
-            new_lines.append(f"  - {pkg_id}\n")
-
-    with open(target_file, "w", encoding="utf-8") as f:
-        f.writelines(new_lines)
+    user_settings.save({"optional_packages_enabled": clean_ids}, vars_file)
     return True
 
 
 def set_optional_package_enabled(pkg_id, enabled=True, vars_file=None):
-    """Enable or disable a single optional package ID in group_vars/all.yml."""
+    """Enable or disable a single optional package ID in the user's settings."""
     valid_ids = {item["id"] for item in OPTIONAL_CATALOG_ITEMS}
     if pkg_id not in valid_ids:
         raise ValueError(f"Unknown optional package ID: '{pkg_id}'")

@@ -13,9 +13,11 @@ import json
 import os
 import plistlib
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -344,6 +346,76 @@ class TestRestore(Sandbox):
             again = rm.restore(cfg, src, categories=["dotfiles", "workspaces"], install_software=False)
             self.assertEqual(again["steps"]["workspaces"]["created"], 0)  # idempotent
 
+    def test_empty_folders_survive_restore(self):
+        os.makedirs(f"{self.home}/workspaces/repo/.git/refs/tags")
+        write(f"{self.home}/workspaces/repo/.git/HEAD", "ref: refs/heads/main\n")
+        write(f"{self.home}/workspaces/only-finder/.DS_Store", "junk")
+        cfg = self.config()
+        bm.run_backup(cfg, categories=["workspaces"])
+        new_home = os.path.join(self.tmp, "newhome")
+        os.makedirs(new_home)
+        with mock.patch.dict(os.environ, {"HOME": new_home}):
+            rm.restore(cfg, rm.resolve_source(cfg, self.dest), categories=["workspaces"])
+        self.assertTrue(os.path.isdir(f"{new_home}/workspaces/repo/.git/refs/tags"))
+        self.assertEqual(os.listdir(f"{new_home}/workspaces/only-finder"), [])
+
+    def test_every_restore_keeps_what_it_replaces(self):
+        src, target = f"{self.tmp}/src", f"{self.tmp}/t/file"
+        write(src, "from backup")
+        for text in ("first", "a second edit", "third one here"):
+            write(target, text)
+            rm.place_file(src, target, 0o644, False, False, rm._new_stats())
+            self.assertEqual(read(target), "from backup")
+        kept = {read(f"{self.tmp}/t/{n}") for n in os.listdir(f"{self.tmp}/t") if n != "file"}
+        self.assertEqual(kept, {"first", "a second edit", "third one here"})
+
+    def test_failed_restore_leaves_the_file_in_place(self):
+        src, target = f"{self.tmp}/src", f"{self.tmp}/t/file"
+        write(src, "from backup")
+        write(target, "mine")
+        with mock.patch.object(rm.shutil, "copyfile", side_effect=OSError("link dropped")):
+            with self.assertRaises(OSError):
+                rm.place_file(src, target, 0o644, False, False, rm._new_stats())
+        self.assertEqual((os.listdir(f"{self.tmp}/t"), read(target)), (["file"], "mine"))
+
+    def test_symlink_to_folder_is_kept_when_replaced(self):
+        os.makedirs(f"{self.tmp}/real")
+        os.makedirs(f"{self.tmp}/t")
+        os.symlink(f"{self.tmp}/real", f"{self.tmp}/t/file")
+        write(f"{self.tmp}/src", "x")
+        rm.place_file(f"{self.tmp}/src", f"{self.tmp}/t/file", 0o644, False, False, rm._new_stats())
+        self.assertTrue(os.path.islink(f"{self.tmp}/t/file{rm.PRE_RESTORE_SUFFIX}"))
+
+    def test_crontab_is_copied_off_the_backup(self):
+        inv = f"{self.tmp}/inv"
+        write(f"{inv}/crontab.txt", "0 1 * * * x\n")
+        checklist = []
+        rm.restore_inventory(inv, False, False, lambda m: None, checklist)
+        path = next(c for c in checklist if "crontab" in c).split()[-1]
+        self.assertFalse(path.startswith(inv))
+        self.assertEqual(read(path), "0 1 * * * x\n")
+
+    def test_inventory_tools_are_reinstalled(self):
+        inv = f"{self.tmp}/inv"
+        write(f"{inv}/cargo-installs.txt", "ripgrep v14.0.0:\n    rg\nmine v0.1.0 (/src/mine):\n    mine\n")
+        write(f"{inv}/rustup-toolchains.txt", "stable-aarch64-apple-darwin (active, default)\n")
+        write(f"{inv}/pipx.txt", "package broken has invalid interpreter\nblack 24.1\n")
+        write(f"{inv}/sdkman.txt", "java 21-tem\n")
+        checklist, calls = [], []
+
+        def run(cmd, **kw):
+            calls.append(" ".join(cmd))
+            return (1 if "ripgrep" in cmd else 0), "", ""
+
+        with mock.patch.object(bm, "_run", run), mock.patch.object(rm.shutil, "which", lambda t: "/bin/" + t):
+            st = rm.restore_inventory(inv, False, True, lambda m: None, checklist)
+        self.assertIn("rustup toolchain install stable-aarch64-apple-darwin", calls)
+        self.assertIn("cargo install ripgrep", calls)
+        self.assertNotIn("cargo install mine", calls)
+        self.assertEqual([c for c in calls if c.startswith("pipx")], ["pipx install black"])
+        self.assertIn("cargo: could not install ripgrep", st["notes"])
+        self.assertTrue(any("sdk install java 21-tem" in c for c in checklist))
+
     def test_permissions_survive_restore(self):
         write(f"{self.home}/.zsh_history", "ls\n", 0o600)
         write(f"{self.home}/.zshrc", "x\n", 0o640)
@@ -483,7 +555,7 @@ class TestSetupWizard(Sandbox):
         write(f"{self.home}/.zshrc", "x")
         io = ScriptedIO(
             ["", "folder", self.dest, "", "", "", "",              # dest + test + no more
-             "n", "n", "y", "n", "y", "n", "n", "n",               # categories: dotfiles + secrets
+             "n", "n", "y", "n", "y", "n", "n", "n", "n",          # categories: dotfiles + secrets
              "", "n", "y",                                         # set passphrase now (retry), no disable
              "weekly", "", "sat", "n",                             # schedule
              "", "full"],                                          # no audit, full first backup
@@ -541,7 +613,7 @@ class TestSetupWizard(Sandbox):
         self.assertNotIn("ProcessType", pl)
 
     def test_wizard_survives_a_running_backup(self, _pw, _loaded):
-        io = ScriptedIO(["", "folder", self.dest, "", "", "n", "", "n", "n", "y", "n", "n", "n", "n", "n",
+        io = ScriptedIO(["", "folder", self.dest, "", "", "n", "", "n", "n", "y", "n", "n", "n", "n", "n", "n",
                          "", "", "", "", "full"])
         with bm.RunLock():
             out = bsu.run_interactive(io)
@@ -618,6 +690,56 @@ class TestUnreadableAndPriority(Sandbox):
         now = bm.parse_iso(st["last_finished"])
         self.assertFalse(bs.is_due(now, self.cfg["schedule"], st))  # no hourly retry loop
         self.assertTrue(bs.is_due(now + timedelta(days=1), self.cfg["schedule"], st))
+
+    def test_unreadable_folder_keeps_its_recorded_permissions(self):
+        os.chmod(f"{self.lib}/a.jpg", 0o600)
+        bm.run_backup(self.cfg)
+        os.chmod(self.lib, 0)
+        bm.run_backup(self.cfg)
+        meta = bm.read_meta(os.path.dirname(self.mirror))
+        self.assertEqual(meta["modes"].get("Pictures/Library/a.jpg"), "0o600")
+
+    def test_verify_tells_edits_from_missing_files(self):
+        bm.run_backup(self.cfg)
+        write(f"{self.home}/Pictures/new.jpg", "later")
+        dest = self.cfg["destinations"][0]
+        v = bm.verify_destination(self.cfg, dest)
+        self.assertEqual((v["ok"], v["categories"]["user_data"]["changed_since_backup"]), (True, 1))
+        os.remove(f"{self.mirror}/b.jpg")
+        with mock.patch.object(bm, "_changed_after", lambda path, when: path.endswith("new.jpg")):
+            v = bm.verify_destination(self.cfg, dest)
+        self.assertEqual((v["ok"], v["problems"]), (False, 1))
+
+    def test_finder_files_at_the_destination_are_not_differences(self):
+        bm.run_backup(self.cfg)
+        write(f"{self.mirror}/.DS_Store", "x")
+        self.assertEqual(bm.verify_destination(self.cfg, self.cfg["destinations"][0])["drift"], 0)
+        bm.run_backup(self.cfg)
+        self.assertFalse(os.path.exists(f"{self.mirror}/.DS_Store"))
+
+    def test_failed_inventory_command_is_reported(self):
+        def run(cmd, **kw):
+            if cmd[:2] == ["cargo", "install"]:
+                return 1, "", "error: broken toolchain\n"
+            return (1, "", "crontab: no crontab for me") if cmd[0] == "crontab" else (0, "", "")
+
+        with mock.patch.object(bm, "_run", run), mock.patch.object(bm.shutil, "which", lambda t: "/bin/" + t), \
+                mock.patch.object(bm, "application_report", return_value={"manual": []}):
+            r = bm.generate_inventory(f"{self.tmp}/inv")
+        self.assertEqual(r["failed"], [{"file": "cargo-installs.txt", "command": "cargo install --list",
+                                        "error": "error: broken toolchain"}])
+
+    def test_unpackable_secret_is_an_error(self):
+        e = bm._entry_for(f"{self.home}/Pictures/b.jpg", os.lstat(f"{self.home}/Pictures/b.jpg"), "Pictures/b.jpg")
+
+        def run(cmd, **kw):
+            write(cmd[-1], "img")
+            return 0, "", ""
+
+        with mock.patch.object(bm, "_run", run), \
+                mock.patch.object(bm.shutil, "copy2", side_effect=PermissionError(13, "denied")):
+            r = bm.create_secrets_image([e], "x" * 12, f"{self.tmp}/out/secrets.dmg")
+        self.assertEqual(r["skipped"], ["Pictures/b.jpg: denied"])
 
     def test_excluded_unreadable_folder_is_fine(self):
         self.cfg["paths"]["exclude"].append("Pictures/Library")
@@ -706,6 +828,153 @@ class TestUnreadableAndPriority(Sandbox):
         self.assertEqual([c.args[0] for c in m.call_args_list], [True, False])
 
 
+class TestHome(Sandbox):
+    def setUp(self):
+        super().setUp()
+        h = self.home
+        write(f"{h}/notes/a.txt", "note")
+        write(f"{h}/loose.txt", "loose")
+        write(f"{h}/Library/Caches/x", "no")
+        write(f"{h}/.npm/_cacache/x", "no")
+        write(f"{h}/.gradle/caches/x", "no")
+        write(f"{h}/.gradle/gradle.properties", "storePassword=x\n")
+        write(f"{h}/.config/bushel/backup.toml", "no")
+        write(f"{h}/.zshrc", "x")
+        write(f"{h}/.ssh/id_ed25519", "PRIVATE", 0o600)
+        write(f"{h}/workspaces/app/main.py", "x")
+        write(f"{h}/Pictures/p.jpg", "x")
+        write(f"{h}/signing/release.jks", "KEY")
+        write(f"{h}/signing/CREDENTIALS.txt", "pw")
+        write(f"{h}/.tool/auth.json", "{}")
+        write(f"{h}/.tool/private.toml", "key", 0o600)
+        write(f"{h}/.tool/settings.toml", "a = 1", 0o644)
+        write(f"{h}/.tool/projects/p/session.json", "talk", 0o600)
+
+    def plan(self, cfg, *cats):
+        with tempfile.TemporaryDirectory() as t:
+            return bm.build_plan(cfg, cats or ("home", "secrets"), t)
+
+    def rels(self, plan, cat="home"):
+        return {e.rel for e in plan["categories"][cat]["entries"]}
+
+    def test_selects_what_no_other_category_has(self):
+        cfg = self.config()
+        p = self.plan(cfg)
+        self.assertEqual(self.rels(p), {"notes/a.txt", "loose.txt", ".tool/settings.toml",
+                                        ".tool/projects/p/session.json"})
+        self.assertLessEqual({"signing/release.jks", "signing/CREDENTIALS.txt", ".tool/auth.json",
+                              ".tool/private.toml", ".gradle/gradle.properties", ".ssh/id_ed25519"},
+                             self.rels(p, "secrets"))
+        # what other categories claim stays out even when they are off
+        cfg["categories"].update(user_data=False, workspaces=False, secrets=False, dotfiles=False)
+        self.assertFalse([r for r in self.rels(self.plan(cfg, "home"))
+                          if r.split("/")[0] in (".ssh", ".zshrc", "Pictures", "workspaces", "signing")])
+        # an essentials destination still gets stray keys, and only when home is on
+        self.assertIn("signing/release.jks", self.rels(self.plan(cfg, "secrets"), "secrets"))
+        cfg["categories"]["home"] = False
+        self.assertNotIn("signing/release.jks", self.rels(self.plan(cfg, "secrets"), "secrets"))
+
+    def test_large_items_wait_for_a_decision_and_keep_their_copy(self):
+        cfg = self.config(only=["home"])
+        bm.run_backup(cfg)
+        copy = f"{self.dest}/testmac/current/home/notes/a.txt"
+        self.assertTrue(os.path.isfile(copy))
+        write(f"{self.home}/notes/big.bin", "x" * (2 << 20))
+        cfg["home"]["limit_mb"] = 1
+        bc.save_config(cfg)
+        r = bm.run_backup(cfg)
+        self.assertEqual([u["path"] for u in r["undecided"]], ["notes"])
+        self.assertEqual(r["destinations"][0]["status"], "ok")
+        self.assertTrue(os.path.isfile(copy))
+        self.assertFalse(os.path.exists(copy.replace("a.txt", "big.bin")))
+        self.assertEqual([u["path"] for u in bm.get_backup_status(cfg)["undecided"]], ["notes"])
+        bc.decide_home(cfg, ["~/notes/"], True)
+        self.assertEqual(bm.get_backup_status(cfg)["undecided"], [])
+        bm.run_backup(cfg)
+        self.assertTrue(os.path.isfile(copy.replace("a.txt", "big.bin")))
+        bc.decide_home(cfg, ["notes"], False)
+        self.assertEqual((cfg["home"]["include"], cfg["home"]["exclude"]), ([], ["notes"]))
+        bm.run_backup(cfg)
+        self.assertFalse(os.path.exists(copy))
+        for bad in ("/etc", "~", "..", ""):
+            self.assertRaises(bc.ConfigError, bc.decide_home, cfg, [bad], True)
+
+    def test_include_overrides_the_built_in_list(self):
+        cfg = self.config()
+        bc.decide_home(cfg, [".npm"], True)
+        self.assertIn(".npm/_cacache/x", self.rels(self.plan(cfg)))
+
+    def test_existing_configs_are_unchanged_and_older_versions_can_read_new_ones(self):
+        self.assertTrue(bc.default_config()["categories"]["home"])
+        cfg = self.config()
+        bc.save_config(cfg)
+        text = read(bc.get_config_path())
+        self.assertNotIn("home", text.split("[categories]")[1].split("[workspaces]")[0])
+        self.assertTrue(bc.load_config()["categories"]["home"])
+        bc.save_config(bc.set_categories(cfg, ["home"], False))
+        self.assertFalse(bc.load_config()["categories"]["home"])
+        write(bc.get_config_path(), "[categories]\ndotfiles = true\n")
+        self.assertFalse(bc.load_config()["categories"]["home"])
+
+    def test_restores(self):
+        cfg = self.config(only=["home"])
+        bm.run_backup(cfg)
+        shutil.rmtree(f"{self.home}/notes")
+        r = rm.restore(cfg, cfg["destinations"][0], install_software=False)
+        self.assertTrue(r["success"])
+        self.assertEqual(read(f"{self.home}/notes/a.txt"), "note")
+
+    def test_database_in_use_is_copied_whole(self):
+        path = f"{self.home}/notes/app.db"
+        db = sqlite3.connect(path)
+        try:
+            db.execute("pragma journal_mode=wal")
+            db.execute("create table t (x)")
+            db.execute("insert into t values (1)")
+            db.commit()
+            cfg = self.config(only=["home"])
+            r = bm.run_backup(cfg)
+            self.assertEqual(r["destinations"][0]["status"], "ok")
+            copy = f"{self.dest}/testmac/current/home/notes/app.db"
+            self.assertFalse(os.path.exists(copy + "-wal"))
+            con = sqlite3.connect(copy)
+            self.assertEqual(con.execute("select x from t").fetchall(), [(1,)])
+            con.close()
+            self.assertEqual(bm.run_backup(cfg)["destinations"][0]["categories"]["home"]["copied"], 0)
+            # a change that is only in the write-ahead log is noticed
+            db.execute("insert into t values (2)")
+            db.commit()
+            later = time.time() + 60
+            os.utime(path + "-wal", (later, later))
+            self.assertEqual(bm.run_backup(cfg)["destinations"][0]["categories"]["home"]["copied"], 1)
+        finally:
+            db.close()
+
+    def test_restored_database_is_not_opened_with_the_old_log(self):
+        src, target = f"{self.tmp}/b.db", f"{self.home}/b.db"
+        con = sqlite3.connect(src)
+        con.execute("create table t (x)")
+        con.commit()
+        con.close()
+        write(target, "old")
+        write(target + "-wal", "old log")
+        rm.place_file(src, target, 0o644, False, False, rm._new_stats())
+        self.assertFalse(os.path.exists(target + "-wal"))
+        self.assertEqual(read(target + "-wal" + rm.PRE_RESTORE_SUFFIX), "old log")
+
+    def test_hooks(self):
+        cfg = self.config(only=["home"])
+        cfg["hooks"]["pre_backup"] = ["echo dump > ~/notes/dump.sql"]
+        bm.run_backup(cfg, dry_run=True)
+        self.assertFalse(os.path.exists(f"{self.home}/notes/dump.sql"))
+        self.assertEqual(bm.run_backup(cfg)["destinations"][0]["status"], "ok")
+        self.assertTrue(os.path.isfile(f"{self.dest}/testmac/current/home/notes/dump.sql"))
+        cfg["hooks"]["pre_backup"] = ["echo broken >&2; exit 3"]
+        d = bm.run_backup(cfg)["destinations"][0]
+        self.assertEqual(d["status"], "partial")
+        self.assertIn("broken", d["message"])
+
+
 class TestBackupCLI(Sandbox):
     def cli(self, *args, stdin=None):
         return subprocess.run([os.path.join(REPO_ROOT, "bushel"), *args], capture_output=True, text=True,
@@ -734,6 +1003,23 @@ class TestBackupCLI(Sandbox):
         self.assertTrue(json.loads(r.stdout)["success"])
         s = json.loads(self.cli("backup", "status", "--json").stdout)
         self.assertEqual(s["destinations"][0]["status"], "ok")
+
+    def test_restore_single_path(self):
+        self.make_tree()
+        self.config()
+        self.assertEqual(self.cli("backup", "run", "--category", "dotfiles").returncode, 0)
+        os.remove(f"{self.home}/.zshrc")
+        base = ("restore", "--from", self.dest)
+        pick = ("--category", "dotfiles", "--path", f"{self.home}/.zshrc")
+        self.assertEqual(self.cli(*base, "--path", ".zshrc").returncode, 2)
+        self.assertEqual(self.cli(*base, "--to", self.tmp).returncode, 2)
+        r = self.cli(*base, *pick, "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(f"{self.home}/.zshrc"))
+        self.assertEqual(self.cli(*base, *pick).returncode, 0)
+        self.assertEqual(read(f"{self.home}/.zshrc"), "export A=1\n")
+        self.assertEqual(self.cli(*base, *pick, "--to", f"{self.tmp}/out").returncode, 0)
+        self.assertNotEqual(self.cli(*base, "--category", "dotfiles", "--path", "../../x").returncode, 0)
 
     def test_setup_command(self):
         self.assertEqual(self.cli("backup", "setup", "--status").returncode, 1)

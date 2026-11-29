@@ -1,8 +1,25 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - 2026-11-29
 - Secret files (`.env`, keys, ...) inside git-ignored folders are now captured in the encrypted bundle.
 - Setup wizard, CLI, TUI and GUI explain what honoring `.gitignore` leaves out of a backup.
+- Your settings now live in `~/.config/bushel/settings.yml` instead of the release's `group_vars/all.yml`, so updates no longer stop on a modified file. Existing edits are moved there (a copy is kept); update addresses go back to the release's own.
+- `bushel channel sync` reports an update that could not be applied, and exits 1, instead of claiming success.
+- Restore: every replaced file gets its own safety copy; the original stays in place if a copy fails; empty folders come back; rustup, cargo, Go tools and VS Code Insiders extensions are reinstalled; Node (nvm) and SDKMAN versions are listed.
+- Backup: a failed inventory command is reported and keeps the previous list; npm, cargo and similar tools are found when launchd runs the job; a secret that can't be packed is an error; permissions recorded for unreadable folders are kept.
+- Verify: separates files edited since the last backup from missing ones, includes the inventory, ignores `.DS_Store`, shows progress and reads network shares in parallel.
+- New `home` category: backs up everything in home that isn't downloadable again, and reports large items nobody decided about instead of skipping them silently. `bushel backup home` manages it. Off for existing configurations.
+- SQLite databases in use are copied as a consistent snapshot; `[hooks] pre_backup` runs commands such as a database dump first.
+- Bruno, CopyQ, Claude desktop and Maven settings are backed up.
+- New `bushel doctor`: tests whether a restore would work.
+- Notifications when a scheduled backup fails, is incomplete or overdue. The hourly check no longer logs "Nothing due."
+- Cleanup exits non-zero when a step fails.
+- Restore single files: `bushel restore --category C --path P [--to FOLDER]`, and a file browser in the GUI.
+- TUI: key hints wrap and stay visible at 80 columns, `?` lists every key, text is clipped by display width, and each screen has its own tip.
+- GUI: backup settings are in sub-tabs with one save bar; readiness, coverage and home-folder cards; narrow windows get a menu; keyboard focus and reduced motion are supported.
+- GUI: requests from other websites are refused. Before this, any website open in a browser could send commands to a running GUI.
+- Cleanup keeps Podman and Docker volumes. It used to delete unused ones, which are in no backup.
+- `bushel status` in a checkout shows the installed Bushel's backup history, labelled.
 
 ## 1.0.0 - 2026-11-28
 First public release.

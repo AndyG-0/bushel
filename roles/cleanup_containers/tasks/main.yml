@@ -25,8 +25,8 @@
       register: podman_start_result
       failed_when: false
 
-    - name: "Run Podman system prune (containers, images, volumes)"
-      ansible.builtin.command: "podman system prune -a --volumes -f"
+    - name: "Run Podman system prune (stopped containers, unused images; volumes are kept)"
+      ansible.builtin.command: "podman system prune -a -f"
       register: podman_prune_result
       changed_when: "'Total reclaimed space' in podman_prune_result.stdout or podman_prune_result.rc == 0"
       failed_when: false
@@ -50,7 +50,7 @@
   failed_when: false
 
 - name: "Run Docker system prune if Docker daemon is active"
-  ansible.builtin.command: "docker system prune -a --volumes -f"
+  ansible.builtin.command: "docker system prune -a -f"
   register: docker_prune_result
   changed_when: "'Total reclaimed space' in docker_prune_result.stdout"
   failed_when: false

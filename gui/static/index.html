@@ -9,7 +9,7 @@
 <body>
   <div class="app-shell">
     <!-- Sidebar Navigation -->
-    <aside class="sidebar">
+    <aside id="sidebar" class="sidebar">
       <div class="brand">
         <span class="brand-icon">🍎</span>
         <div>
@@ -39,19 +39,19 @@
     <main class="main-content">
       <!-- Top Status Header -->
       <header class="top-bar">
-        <div>
+        <button id="menu-toggle" class="btn btn-secondary menu-toggle" aria-label="Menu" aria-expanded="false" aria-controls="sidebar">☰</button>
+        <div class="grow">
           <h2 id="page-title">Overview &amp; System Status</h2>
           <p id="page-subtitle" class="muted">Real-time playbook status, installed blueprint components, channels, and storage</p>
         </div>
         <div class="top-actions">
           <button class="btn btn-secondary" onclick="refreshAll()">🔄 Refresh</button>
-          <button class="btn btn-secondary" onclick="generateReport()">📊 HTML Disk Report</button>
-          <button class="btn btn-secondary" onclick="triggerPlaybook('setup.yml', null, false)">🛠️ Initial Setup</button>
-          <button class="btn btn-primary" onclick="triggerPlaybook('site.yml', null, false)">▶️ Run Playbook</button>
+          <button class="btn btn-secondary overview-only" onclick="generateReport()">📊 HTML Disk Report</button>
+          <button class="btn btn-primary overview-only" onclick="triggerPlaybook('site.yml', null, false)">▶️ Run Playbook</button>
         </div>
       </header>
 
-      <div id="toast-banner" class="toast hidden"></div>
+      <div id="toast-banner" class="toast hidden" role="status" aria-live="polite"></div>
 
       <!-- TAB: OVERVIEW -->
       <section id="tab-overview" class="tab-panel active">
@@ -64,7 +64,7 @@
           <div class="card kpi-card">
             <span class="kpi-label">Active Release Channel</span>
             <div id="kpi-channel-value" class="kpi-value">STABLE</div>
-            <p id="kpi-channel-tag" class="muted">Tag: v1.0.0</p>
+            <p id="kpi-channel-tag" class="muted">Tag: –</p>
           </div>
           <div class="card kpi-card">
             <span class="kpi-label">Blueprint &amp; Optional Installed</span>
@@ -316,7 +316,7 @@
         </div>
       </section>
       <!-- TAB: BACKUP & RESTORE -->
-      <section id="tab-backup" class="tab-panel">
+            <section id="tab-backup" class="tab-panel">
         <details id="bk-wizard" class="card wizard">
           <summary class="wizard-summary">
             <h3>🧭 Set Up Backups</h3>
@@ -404,6 +404,30 @@
           </div>
         </details>
 
+        <div class="sub-tabs" role="tablist" aria-label="Backup">
+          <button id="bk-tab-status" class="sub-tab active" role="tab" aria-selected="true" aria-controls="bk-pane-status" tabindex="0" data-pane="status">Status</button>
+          <button id="bk-tab-restore" class="sub-tab" role="tab" aria-selected="false" aria-controls="bk-pane-restore" tabindex="-1" data-pane="restore">Restore</button>
+          <button id="bk-tab-what" class="sub-tab" role="tab" aria-selected="false" aria-controls="bk-pane-what" tabindex="-1" data-pane="what">What's backed up</button>
+          <button id="bk-tab-dest" class="sub-tab" role="tab" aria-selected="false" aria-controls="bk-pane-dest" tabindex="-1" data-pane="dest">Destinations</button>
+          <button id="bk-tab-schedule" class="sub-tab" role="tab" aria-selected="false" aria-controls="bk-pane-schedule" tabindex="-1" data-pane="schedule">Schedule</button>
+        </div>
+
+        <div id="bk-pane-status" class="bk-pane active" role="tabpanel" aria-labelledby="bk-tab-status">
+        <div class="card" id="bk-readiness">
+          <div class="card-header-row">
+            <div>
+              <h3>🩺 Can this Mac be restored?</h3>
+              <p id="bk-ready-summary" class="ready-summary">Not checked yet</p>
+              <p id="bk-ready-meta" class="muted"></p>
+            </div>
+            <div class="button-row">
+              <button class="btn btn-secondary" onclick="backupAudit()">🔎 Migration Audit</button>
+              <button class="btn btn-secondary" onclick="backupVerify()">🧪 Verify</button>
+              <button class="btn btn-primary" onclick="backupDoctor()">🩺 Check now</button>
+            </div>
+          </div>
+          <ul id="bk-ready-checks" class="check-list"></ul>
+        </div>
         <div class="card">
           <div class="card-header-row">
             <div>
@@ -413,8 +437,6 @@
             </div>
             <div class="button-row">
               <button class="btn btn-secondary" onclick="loadBackupTab()">🔄 Refresh</button>
-              <button class="btn btn-secondary" onclick="backupAudit()">🔎 Migration Audit</button>
-              <button class="btn btn-secondary" onclick="backupVerify()">🧪 Verify</button>
               <button class="btn btn-secondary" onclick="backupRun(true)">🔍 Dry-Run</button>
               <button class="btn btn-success" onclick="backupRun(false)">💾 Back Up Now</button>
             </div>
@@ -422,6 +444,92 @@
           <div id="bk-summary" class="info-box">Loading…</div>
         </div>
 
+        <div class="card">
+          <h3>📊 Covered by the last backup</h3>
+          <div class="table-wrap"><table class="history-table">
+            <thead><tr><th>Category</th><th>On</th><th class="num">Files</th><th class="num">Size</th><th>Measured</th></tr></thead>
+            <tbody id="bk-coverage"></tbody>
+          </table></div>
+        </div>
+        </div>
+
+        <div id="bk-pane-restore" class="bk-pane" role="tabpanel" aria-labelledby="bk-tab-restore">
+          <div class="card">
+            <h3>♻️ Restore onto this Mac</h3>
+            <p class="muted">Same as <code>bushel restore</code>. Existing files that differ are kept as <code>*.bushel-pre-restore</code>.</p>
+            <div class="form-inline">
+              <div class="form-group grow"><label for="rs-source">From (destination name, smb:// URL or folder)</label><input id="rs-source" class="input" /></div>
+              <div class="form-group"><label for="rs-machine">Machine ID</label><input id="rs-machine" class="input" placeholder="auto" /></div>
+            </div>
+            <div id="rs-categories" class="badge-list"></div>
+            <div class="form-group"><label for="rs-pass">Secrets passphrase (blank = Keychain, or skip secrets)</label><input id="rs-pass" type="password" class="input" autocomplete="off" /></div>
+            <label class="toggle-row"><input type="checkbox" id="rs-install" checked /><span>Reinstall software from the inventory (brew bundle, VS Code, pipx, uv, npm)</span></label>
+            <label class="toggle-row"><input type="checkbox" id="rs-overwrite" /><span>Overwrite without keeping <code>.bushel-pre-restore</code> copies</span></label>
+            <div class="button-row">
+              <button class="btn btn-secondary" onclick="backupRestore(true)">🔍 Restore Plan (Dry-Run)</button>
+              <button class="btn btn-success" onclick="backupRestore(false)">♻️ Restore</button>
+            </div>
+          </div>
+        <div class="card">
+          <h3>📄 Restore single files</h3>
+          <p class="muted">Same as <code>bushel restore --category … --path …</code>. Uses the source and machine above. Encrypted secrets are restored as a whole.</p>
+          <div class="button-row">
+            <button class="btn btn-secondary" onclick="browseGo('', '')">📂 Open backup</button>
+          </div>
+          <nav id="br-crumbs" class="crumbs" aria-label="Folder"></nav>
+          <div id="br-list" class="browse-list"></div>
+          <div id="br-actions" class="hidden">
+            <div class="form-group"><label for="br-to">Copy into this folder (blank = back to the original place)</label>
+              <input id="br-to" class="input" placeholder="~/Desktop/Restored" /></div>
+            <div class="button-row">
+              <button class="btn btn-secondary" onclick="browseRestore(true)">🔍 Dry-run</button>
+              <button class="btn btn-success" onclick="browseRestore(false)">♻️ Restore selected</button>
+            </div>
+          </div>
+        </div>
+        </div>
+
+        <div id="bk-pane-what" class="bk-pane" role="tabpanel" aria-labelledby="bk-tab-what">
+        <div class="card">
+          <div class="card-header-row">
+            <div>
+              <h3>🏠 The rest of home</h3>
+              <p class="muted">Everything in home that no other category covers, minus caches and downloads you can get again. Large new items wait for your decision.</p>
+            </div>
+            <div class="button-row"><button class="btn btn-secondary" onclick="backupHome('scan')">🔎 Scan sizes</button></div>
+          </div>
+          <div id="bk-home"></div>
+        </div>
+          <div class="card">
+            <h3>🗂 Categories</h3>
+            <p class="muted"><em>essentials</em> destinations only receive the categories marked essential.</p>
+            <div id="bk-categories" class="checklist"></div>
+          </div>
+          <div class="card">
+            <h3>💻 Smart Workspace Backup</h3>
+            <p class="muted">Dependency/build folders are skipped (list below). A per-folder ignore file (gitignore syntax) works in any backed-up folder.</p>
+            <div class="form-group"><label for="bk-ws-roots">Workspace roots (one per line)</label>
+              <textarea id="bk-ws-roots" class="input" rows="3"></textarea></div>
+            <label class="toggle-row"><input type="checkbox" id="bk-ws-gitignore" /><span>Respect each repository's <code>.gitignore</code></span></label>
+            <p id="bk-ws-gitignore-help" class="muted"></p>
+            <div class="form-group"><label for="bk-ws-ignorefile">Per-folder ignore file name</label>
+              <input id="bk-ws-ignorefile" class="input" placeholder=".bushelignore" /></div>
+            <div class="form-group"><label for="bk-photos">Photos library</label>
+              <select id="bk-photos" class="input"><option value="include">include</option><option value="skip">skip</option></select>
+              <p id="bk-photos-help" class="muted"></p></div>
+          </div>
+
+          <div class="card">
+            <h3>🚫 Dependency Excludes</h3>
+            <p class="muted">Gitignore-style patterns from <code id="bk-excludes-path"></code> (pre-filled with well-known folders).</p>
+            <textarea id="bk-excludes" class="input mono" rows="12"></textarea>
+            <div class="button-row">
+              <button class="btn btn-danger" onclick="backupResetExcludes()">↺ Reset to Defaults</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="bk-pane-dest" class="bk-pane" role="tabpanel" aria-labelledby="bk-tab-dest">
         <div class="card">
           <h3>📁 Destinations</h3>
           <p class="muted">Use several at once, e.g. a NAS (full) plus a cloud folder (essentials: configs, secrets &amp; inventory only).</p>
@@ -449,7 +557,22 @@
           </div>
         </div>
 
-        <div class="two-col">
+          <div class="card">
+            <h3>🔐 Encrypted Secrets Bundle</h3>
+            <p class="muted">SSH/GPG keys, cloud credentials and <code>.env</code> files go into an AES-256 encrypted disk image, never plain copies.
+              The passphrase is kept in your login Keychain for scheduled runs. <strong>Also save it in a password manager</strong>: the new Mac needs it.</p>
+            <p id="bk-pass-status" class="muted"></p>
+            <div class="form-inline">
+              <div class="form-group grow"><label for="bk-pass">New passphrase (min 12 chars)</label><input id="bk-pass" type="password" class="input" autocomplete="new-password" /></div>
+              <div class="form-group grow"><label for="bk-pass2">Repeat</label><input id="bk-pass2" type="password" class="input" autocomplete="new-password" /></div>
+              <button class="btn btn-primary" onclick="backupSetPassphrase()">🔑 Save to Keychain</button>
+            </div>
+          </div>
+
+        <p class="muted"><button class="btn btn-secondary btn-sm" onclick="openBackupWizard()">🧭 Run the setup wizard again</button></p>
+        </div>
+
+        <div id="bk-pane-schedule" class="bk-pane" role="tabpanel" aria-labelledby="bk-tab-schedule">
           <div class="card">
             <h3>⏰ Backup Schedule</h3>
             <p class="muted">LaunchAgent <code>io.bushel.backup</code>. Catch-up runs a missed backup (Mac off/asleep, NAS unreachable) as soon as possible.</p>
@@ -471,78 +594,19 @@
                 <option value="auto">auto (normal when first or large, low when routine)</option><option value="normal">normal</option><option value="low">low</option>
               </select></div>
             <p id="bk-sch-status" class="muted"></p>
-            <div class="button-row">
-              <button class="btn btn-primary" onclick="backupSaveSchedule()">✅ Save &amp; Load LaunchAgent</button>
-            </div>
             <details class="log-details" ontoggle="if (this.open) backupLoadLog()">
               <summary>📄 Backup log</summary>
               <pre id="bk-log-console" class="log-console">Loading…</pre>
             </details>
           </div>
 
-          <div class="card">
-            <h3>🗂 Categories</h3>
-            <p class="muted"><em>essentials</em> destinations only receive the categories marked essential.</p>
-            <div id="bk-categories" class="checklist"></div>
-            <div class="button-row"><button class="btn btn-primary" onclick="backupSaveCategories()">💾 Save Categories</button></div>
-          </div>
         </div>
 
-        <div class="two-col">
-          <div class="card">
-            <h3>💻 Smart Workspace Backup</h3>
-            <p class="muted">Dependency/build folders are skipped (list on the right). A per-folder ignore file (gitignore syntax) works in any backed-up folder.</p>
-            <div class="form-group"><label for="bk-ws-roots">Workspace roots (one per line)</label>
-              <textarea id="bk-ws-roots" class="input" rows="3"></textarea></div>
-            <label class="toggle-row"><input type="checkbox" id="bk-ws-gitignore" /><span>Respect each repository's <code>.gitignore</code></span></label>
-            <p id="bk-ws-gitignore-help" class="muted"></p>
-            <div class="form-group"><label for="bk-ws-ignorefile">Per-folder ignore file name</label>
-              <input id="bk-ws-ignorefile" class="input" placeholder=".bushelignore" /></div>
-            <div class="form-group"><label for="bk-photos">Photos library (saves when changed)</label>
-              <select id="bk-photos" class="input" onchange="backupSavePhotos()"><option value="include">include</option><option value="skip">skip</option></select>
-              <p id="bk-photos-help" class="muted"></p></div>
-            <div class="button-row"><button class="btn btn-primary" onclick="backupSaveWorkspaces()">💾 Save Workspace Settings</button></div>
-          </div>
-
-          <div class="card">
-            <h3>🚫 Dependency Excludes</h3>
-            <p class="muted">Gitignore-style patterns from <code id="bk-excludes-path"></code> (pre-filled with well-known folders).</p>
-            <textarea id="bk-excludes" class="input mono" rows="12"></textarea>
-            <div class="button-row">
-              <button class="btn btn-primary" onclick="backupSaveExcludes()">💾 Save Excludes</button>
-              <button class="btn btn-danger" onclick="backupResetExcludes()">↺ Reset to Defaults</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="two-col">
-          <div class="card">
-            <h3>🔐 Encrypted Secrets Bundle</h3>
-            <p class="muted">SSH/GPG keys, cloud credentials and <code>.env</code> files go into an AES-256 encrypted disk image, never plain copies.
-              The passphrase is kept in your login Keychain for scheduled runs. <strong>Also save it in a password manager</strong>: the new Mac needs it.</p>
-            <p id="bk-pass-status" class="muted"></p>
-            <div class="form-inline">
-              <div class="form-group grow"><label for="bk-pass">New passphrase (min 12 chars)</label><input id="bk-pass" type="password" class="input" autocomplete="new-password" /></div>
-              <div class="form-group grow"><label for="bk-pass2">Repeat</label><input id="bk-pass2" type="password" class="input" autocomplete="new-password" /></div>
-              <button class="btn btn-primary" onclick="backupSetPassphrase()">🔑 Save to Keychain</button>
-            </div>
-          </div>
-
-          <div class="card">
-            <h3>♻️ Restore onto this Mac</h3>
-            <p class="muted">Same as <code>bushel restore</code>. Existing files that differ are kept as <code>*.bushel-pre-restore</code>.</p>
-            <div class="form-inline">
-              <div class="form-group grow"><label for="rs-source">From (destination name, smb:// URL or folder)</label><input id="rs-source" class="input" /></div>
-              <div class="form-group"><label for="rs-machine">Machine ID</label><input id="rs-machine" class="input" placeholder="auto" /></div>
-            </div>
-            <div id="rs-categories" class="badge-list"></div>
-            <div class="form-group"><label for="rs-pass">Secrets passphrase (blank = Keychain, or skip secrets)</label><input id="rs-pass" type="password" class="input" autocomplete="off" /></div>
-            <label class="toggle-row"><input type="checkbox" id="rs-install" checked /><span>Reinstall software from the inventory (brew bundle, VS Code, pipx, uv, npm)</span></label>
-            <label class="toggle-row"><input type="checkbox" id="rs-overwrite" /><span>Overwrite without keeping <code>.bushel-pre-restore</code> copies</span></label>
-            <div class="button-row">
-              <button class="btn btn-secondary" onclick="backupRestore(true)">🔍 Restore Plan (Dry-Run)</button>
-              <button class="btn btn-success" onclick="backupRestore(false)">♻️ Restore</button>
-            </div>
+        <div id="bk-savebar" class="save-bar hidden" role="region" aria-label="Unsaved changes">
+          <span id="bk-savebar-text"></span>
+          <div class="button-row">
+            <button class="btn btn-secondary" onclick="backupDiscard()">Discard</button>
+            <button class="btn btn-primary" onclick="backupSaveAll()">💾 Save changes</button>
           </div>
         </div>
       </section>

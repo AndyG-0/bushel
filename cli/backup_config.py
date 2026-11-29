@@ -38,7 +38,7 @@ GITIGNORE_HELP = ("Yes skips files git ignores, such as local databases, uploads
 VALID_PRIORITIES =("auto", "normal", "low")
 VALID_DEST_TYPES = ("smb", "folder")
 VALID_PROFILES = ("full", "essentials")
-CATEGORY_IDS = ("inventory", "dotfiles", "app_configs", "secrets", "user_data", "workspaces", "shell_history")
+CATEGORY_IDS = ("inventory", "dotfiles", "app_configs", "secrets", "user_data", "workspaces", "shell_history", "home")
 ESSENTIAL_CATEGORIES = ("inventory", "dotfiles", "app_configs", "secrets", "shell_history")
 
 CATEGORY_LABELS = {
@@ -49,7 +49,72 @@ CATEGORY_LABELS = {
     "user_data": "Personal folders (Pictures, Music, ...)",
     "workspaces": "Code workspaces (smart: skips dependencies & ignored files)",
     "shell_history": "Shell history",
+    "home": "Everything else in the home folder (skips caches, SDKs, models and other re-creatable data)",
 }
+
+# Built in, not settings: a user's own lists replace the defaults, so these must reach everyone.
+# Home-relative, gitignore syntax. Only used by the `home` category; [home] include/exclude adjust them.
+HOME_EXCLUDES = [
+    "/Library/", "/Applications/", "/.Trash/", "/tmp/", "/OrbStack/", "/.DS_Store", "/.CFUserTextEncoding",
+    ".Trashes/", ".Spotlight-V100/", ".fseventsd/", ".TemporaryItems/",  # what macOS keeps on every volume
+    "/.claude.json.backup*",  # old copies of a file that is only backed up encrypted
+    # Bushel itself: its settings travel with the inventory, and its state belongs to one Mac
+    "/.config/bushel/", "/.local/state/bushel/", "/.local/share/bushel/", "/.mac-os-setup/",
+    # caches and shell leftovers
+    "/.cache/", "/.npm/", "/.zcompdump*", "/.ansible/tmp/", "/.ansible/cp/", "/.kube/cache/", "/.swiftpm/cache/",
+    "/.bun/install/cache/", "/.pub-cache/", "/.cocoapods/", "/.expo/", "/.conda/pkgs/", "/.terraform.d/plugin-cache/",
+    "/.local/share/Trash/",
+    # toolchains, SDKs and packages that the inventory or a build brings back
+    "/.rustup/", "/.cargo/registry/", "/.cargo/git/", "/.cargo/bin/", "/.nvm/", "/.sdkman/", "/.pyenv/versions/",
+    "/.rbenv/versions/", "/.dotnet/", "/.nuget/packages/", "/.gem/", "/.m2/repository/", "/.gradle/*",
+    "!/.gradle/gradle.properties", "!/.gradle/init.gradle", "!/.gradle/init.d/", "/go/pkg/", "/.oh-my-zsh/",
+    "/miniconda3/", "/anaconda3/", "/.deno/", "/.homebrew/", "/.local/pipx/", "/.local/share/pipx/",
+    "/.local/share/uv/", "/.local/share/claude/", "/.vscode/extensions/", "/.vscode-insiders/extensions/",
+    "/.kiro/extensions/", "/.cursor/extensions/", "/.ansible/galaxy_cache/", "/.config/configstore/",
+    # emulators, virtual machines, containers
+    "/.android/avd/", "/.android/cache/", "/.android/build-cache/", "/.android/sdk/", "/.local/share/containers/",
+    "/.colima/", "/.lima/", "/.orbstack/", "/.docker/",
+    # downloaded models
+    "/.lmstudio/models/", "/.lmstudio/extensions/", "/.lmstudio/bin/", "/.lmstudio/.internal/", "/.ollama/models/",
+    # assistants: keep conversations and settings, skip downloads, scratch files and browser profiles
+    "/.codex/.tmp/", "/.codex/plugins/", "/.codex/computer-use/", "/.codex/log/", "/.claude/downloads/",
+    "/.claude/plugins/cache/", "/.claude/plugins/marketplaces/", "/.claude/shell-snapshots/", "/.claude/debug/",
+    "/.claude/telemetry/", "/.claude/statsig/",
+    "/.claude/cache/", "/.claude/backups/", "/.claude/ide/", "/.claude/sessions/*.key", "/.copilot/ide/",
+    "/.codex/cache/", "/.codex/vendor_imports/", "/.gemini/antigravity-cli/cache/", "/.gemini/antigravity-cli/updater/",
+    "/.gemini/tmp/", "/.gemini/antigravity/log/",
+    "/.gemini/antigravity-browser-profile/", "/.config/browseruse/",
+]
+HOME_LIMIT_MB = 1024  # a bigger top-level item that nobody decided about is reported instead of copied
+
+# In the home category these go to the encrypted bundle, whatever the case of the name.
+HOME_SECRET_PATTERNS = [
+    "auth.json", "oauth_creds.json", "credentials", "credentials.txt", "credentials.json", "credentials.toml",
+    "credentials.yml", "credentials.yaml", "credentials.ini", "credentials.csv", ".git-credentials",
+    "gradle.properties", "*.mobileprovision", "*token", "*token.txt", "*token.json",
+    "*.privatekey", "nuget.config", "passwords*", "passwd", "identities", "*.vnc",
+]
+# ... and so do small private (owner-only) files in dot folders, except what changes on every run.
+HOME_PRIVATE_MAX = 256 * 1024
+HOME_PRIVATE_SUFFIXES = ("", ".json", ".toml", ".yml", ".yaml", ".conf", ".cfg", ".ini", ".txt", ".xml")
+HOME_PRIVATE_SKIP = ["*history*", "*log*", "*.lock", "*lock*", "*.pid", ".viminfo", ".lesshst"]
+HOME_PRIVATE_SKIP_DIRS = {"projects", "sessions", "conversations", "brain", "history", "file-history", "logs", "log",
+                          "todos", "tasks", "backups", "tmp", "paste-cache", ".zsh_sessions"}
+
+# Application settings outside the home category (it skips Library) that the defaults used to miss.
+BUILTIN_APP_CONFIGS = [
+    "Library/Application Support/bruno/preferences.json",
+    "Library/Application Support/bruno/default-workspace",
+    "Library/Application Support/copyq",
+]
+BUILTIN_SECRET_PATHS = [
+    "Library/Application Support/Claude/claude_desktop_config.json",  # MCP servers' tokens
+    "Library/Application Support/bruno/oauth2.json",
+    "Library/Application Support/bruno/secrets.json",
+    "Library/Application Support/bruno/cookies.json",
+    ".m2/settings.xml",
+    ".m2/settings-security.xml",
+]
 
 # Well-known, re-creatable dependency / build / cache folders. Gitignore syntax;
 # unanchored patterns match at any depth inside every backed-up folder.
@@ -122,6 +187,11 @@ DEFAULT_CONFIG = {
         "priority": "auto",
     },
     "categories": {cid: True for cid in CATEGORY_IDS},
+    # `enabled` is saved here, not under [categories]: Bushel versions without this category refuse a
+    # configuration that lists it, and that would stop their scheduled backups.
+    "home": {"enabled": True, "include": [], "exclude": [], "limit_mb": HOME_LIMIT_MB},
+    "hooks": {"pre_backup": []},
+    "alerts": {"enabled": True},
     "workspaces": {
         "roots": ["~/workspaces"],
         "respect_gitignore": True,
@@ -309,6 +379,9 @@ def load_config(path=None, create=True):
     except (OSError, tomllib.TOMLDecodeError) as e:
         raise ConfigError(f"Cannot read {path}: {e}") from e
     cfg = _deep_merge(default_config(), data)
+    # Configurations from before the home category existed keep backing up what they did until it is turned on.
+    on = data.get("home", {}).get("enabled", data.get("categories", {}).get("home", False))
+    cfg["categories"]["home"] = cfg["home"]["enabled"] = bool(on)
     # Destinations are a list: user file replaces, but each gets defaults.
     cfg["destinations"] = [dict(DEST_DEFAULTS, **d) for d in data.get("destinations", [])]
     if create:
@@ -331,6 +404,16 @@ def validate_config(cfg):
     for cid in cfg["categories"]:
         if cid not in CATEGORY_IDS:
             raise ConfigError(f"Unknown category '{cid}' (valid: {', '.join(CATEGORY_IDS)})")
+    home = cfg.get("home", {})
+    for section, key in (("home", "include"), ("home", "exclude"), ("hooks", "pre_backup")):
+        v = cfg.get(section, {}).get(key, [])
+        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+            raise ConfigError(f"{section}.{key} must be a list of text values")
+    if not isinstance(cfg.get("alerts", {}).get("enabled", True), bool):
+        raise ConfigError("alerts.enabled must be true or false")
+    limit = home.get("limit_mb", HOME_LIMIT_MB)
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ConfigError("home.limit_mb must be a whole number of 1 or more")
     names = set()
     for d in cfg["destinations"]:
         name = d.get("name")
@@ -454,6 +537,20 @@ SECTION_DOCS = {
         "# files, such as local databases and uploads, are NOT backed up and git can't",
         "# bring them back.",
     ],
+    "home": [
+        "# Everything else in your home folder, minus a built-in list of caches, SDKs, models and other",
+        "# re-creatable data. include: back these up even if they are large or on that list.",
+        "# exclude: never back these up. A top-level item over limit_mb that is in neither list is not",
+        "# copied; `bushel backup home` lists it until you decide.",
+    ],
+    "hooks": [
+        "# Shell commands run before each real backup, e.g. a database dump into a backed-up folder:",
+        "#   pre_backup = [\"pg_dump mydb > ~/docker/mydb.sql\"]",
+        "# A command that fails marks the backup incomplete.",
+    ],
+    "alerts": [
+        "# A notification when a scheduled backup fails, is incomplete or overdue (at most one a day per problem).",
+    ],
     "secrets": [
         "# Secrets are packed into an AES-256 encrypted disk image at each destination.",
         "# The passphrase is stored in your login Keychain (`bushel backup secrets set-passphrase`).",
@@ -472,10 +569,14 @@ def dump_config(cfg):
         f"machine_id = {_toml_value(cfg.get('machine_id', 'auto'))}",
         "",
     ]
-    for section in ("schedule", "categories", "workspaces", "secrets", "paths"):
+    cats = dict(cfg.get("categories", {}))
+    home = dict(cfg.get("home", {}))
+    home["enabled"] = bool(cats.pop("home", home.get("enabled", False)))
+    shown = dict(cfg, categories=cats, home=home)
+    for section in ("schedule", "categories", "workspaces", "home", "hooks", "alerts", "secrets", "paths"):
         lines.extend(SECTION_DOCS.get(section, []))
         lines.append(f"[{section}]")
-        for k, v in cfg.get(section, {}).items():
+        for k, v in shown.get(section, {}).items():
             lines.append(f"{k} = {_toml_value(v)}")
         lines.append("")
     lines.append("# Backup destinations. Add as many as you like; each runs independently.")
@@ -664,6 +765,36 @@ def set_categories(cfg, ids, enabled):
     for i in ids:
         cfg["categories"][i] = bool(enabled)
     return cfg
+
+
+def clean_home_item(value):
+    """'~/pinokio/' → 'pinokio'. Only paths inside the home folder."""
+    text = str(value).strip()
+    rel = os.path.relpath(expand_home(text), home_dir()) if text else "."
+    if rel == "." or rel == ".." or rel.startswith(".." + os.sep):
+        raise ConfigError(f"'{value}' is not a file or folder inside your home folder")
+    return rel
+
+
+def decide_home(cfg, items, include):
+    """Record a decision about home items. The latest decision wins."""
+    home = cfg["home"]
+    to, other = ("include", "exclude") if include else ("exclude", "include")
+    for rel in [clean_home_item(i) for i in items]:
+        home[other] = [x for x in home[other] if x.strip("/") != rel]
+        if rel not in [x.strip("/") for x in home[to]]:
+            home[to].append(rel)
+    return validate_config(cfg)
+
+
+def home_rules(cfg):
+    """Gitignore lines, relative to home, for the home category."""
+    def anchored(items):
+        return ["/" + str(i).strip("/") for i in items]
+
+    home = cfg.get("home", {})
+    return (HOME_EXCLUDES + anchored(home.get("exclude", []))
+            + ["!" + x for x in anchored(home.get("include", []))])
 
 
 def category_rows(cfg):

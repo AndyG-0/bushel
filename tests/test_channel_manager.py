@@ -89,6 +89,7 @@ schedule_rerun_playbook: true
             try:
                 os.environ["BUSHEL_SHARE_DIR"] = tmp_share
                 os.environ["BUSHEL_ENV"] = "global"
+                os.environ["BUSHEL_SETTINGS_FILE"] = os.path.join(tmp_share, "settings.yml")
                 update_channel_settings(channel="edge")
                 active_file = os.path.join(tmp_share, "active_channel")
                 self.assertTrue(os.path.exists(active_file))
@@ -105,8 +106,7 @@ schedule_rerun_playbook: true
                     os.environ.pop("BUSHEL_ENV", None)
                 else:
                     os.environ["BUSHEL_ENV"] = old_env
-                # Restore repo group_vars/all.yml back to stable
-                update_channel_settings(channel="stable")
+                os.environ.pop("BUSHEL_SETTINGS_FILE", None)
 
 
 if __name__ == "__main__":

@@ -247,6 +247,83 @@ class TestGUIBackupAPI(unittest.TestCase):
         code, res = self._call("/api/backup/categories", {"categories": cats})
         self.assertEqual(code, 200, res)
 
+    def test_other_websites_are_refused(self):
+        for headers in ({"Origin": "http://evil.example"}, {"Host": "evil.example"}):
+            for data in (None, b'{"action": "remove", "name": "local"}'):
+                req = urllib.request.Request(f"{self.base_url}/api/backup/dest", data=data, headers=headers)
+                with self.assertRaises(urllib.error.HTTPError) as cm:
+                    urllib.request.urlopen(req, timeout=5)
+                with cm.exception as e:
+                    self.assertEqual(e.code, 403)
+        req = urllib.request.Request(f"{self.base_url}/api/backup", headers={"Origin": self.base_url})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            self.assertEqual(r.status, 200)
+
+    def test_browse_and_restore_single_files(self):
+        self._configure()
+        d = os.path.join(self.home, ".config", "git")
+        os.makedirs(d)
+        with open(os.path.join(d, "ignore"), "w") as f:
+            f.write("x\n")
+        os.chmod(os.path.join(d, "ignore"), 0o640)
+        job, _ = self._wait(self._call("/api/backup/run", {})[1]["job_id"])
+        self.assertTrue(job["success"], job)
+        self.assertIn("dotfiles", self._call("/api/backup")[1]["coverage"])
+        code, res = self._call("/api/restore/browse?source=local")
+        self.assertEqual([e["category"] for e in res["entries"]], ["dotfiles"])
+        code, res = self._call("/api/restore/browse?source=local&category=dotfiles")
+        self.assertIn(".zshrc", [e["name"] for e in res["entries"]])
+        self.assertNotIn(".bushel-meta.json", [e["name"] for e in res["entries"]])
+        for bad in ("../..", "/etc", ".config/../../.."):
+            code, res = self._call(f"/api/restore/browse?source=local&category=dotfiles&path={bad}")
+            self.assertEqual(code, 400, bad)
+        self.assertEqual(self._call("/api/restore/browse?source=local&category=secrets")[0], 400)
+        # dry run first, then in place with a safety copy
+        with open(os.path.join(self.home, ".zshrc"), "w") as f:
+            f.write("edited after the backup\n")
+        body = {"source": "local", "category": "dotfiles", "paths": [".zshrc"]}
+        job, _ = self._wait(self._call("/api/restore/paths", body)[1]["job_id"])
+        self.assertEqual(job["result"]["stats"]["replaced"], 1)
+        with open(os.path.join(self.home, ".zshrc")) as f:
+            self.assertEqual(f.read(), "edited after the backup\n")
+        job, _ = self._wait(self._call("/api/restore/paths", dict(body, dry_run=False))[1]["job_id"])
+        self.assertTrue(job["success"])
+        with open(os.path.join(self.home, ".zshrc")) as f:
+            self.assertEqual(f.read(), "export A=1\n")
+        self.assertTrue(os.path.exists(os.path.join(self.home, ".zshrc.bushel-pre-restore")))
+        # a folder, copied elsewhere, with its permissions
+        out = os.path.join(self.tmp, "out")
+        job, _ = self._wait(self._call("/api/restore/paths", dict(body, paths=[".config"], to=out, dry_run=False))[1]["job_id"])
+        self.assertTrue(job["success"], job)
+        self.assertEqual(os.stat(os.path.join(out, ".config", "git", "ignore")).st_mode & 0o777, 0o640)
+        # nothing outside the backup can be read or written
+        for bad in ("../../manifest.json", "nope"):
+            job, _ = self._wait(self._call("/api/restore/paths", dict(body, paths=[bad], to=out, dry_run=False))[1]["job_id"])
+            self.assertFalse(job["success"], bad)
+
+    def test_home_and_doctor_endpoints(self):
+        from gui import backup_api
+
+        self._configure()
+        self.assertIsNone(self._call("/api/backup")[1]["doctor"])
+        big = os.path.join(self.home, "project")
+        os.makedirs(big)
+        with open(os.path.join(big, "a"), "w") as f:
+            f.write("a")
+        job, _ = self._wait(self._call("/api/backup/home", {"action": "scan"})[1]["job_id"])
+        self.assertIn("project", [i["path"] for i in job["result"]["items"]])
+        self.assertNotIn("summary unavailable", "".join(job["lines"]))
+        code, res = self._call("/api/backup/home", {"action": "exclude", "items": ["project"]})
+        self.assertEqual(res["backup"]["home"]["exclude"], ["project"])
+        self.assertEqual(self._call("/api/backup/home", {"action": "bogus"})[0], 400)
+        self.assertEqual(self._call("/api/backup/home", {"action": "include"})[0], 400)
+        code, res = self._call("/api/backup/home", {"action": "enable"})
+        self.assertTrue(res["backup"]["home"]["enabled"])
+        fake = {"status": "warn", "exit_code": 1, "counts": {}, "checks": [], "checked_at": "x", "summary": "s"}
+        with patch.object(backup_api.doctor, "run", return_value=fake):
+            job, _ = self._wait(self._call("/api/backup/doctor", {})[1]["job_id"])
+        self.assertTrue(job["success"])  # the check ran; its findings are the result
+
     def test_setup_wizard_endpoints(self):
         from gui import backup_api
 

@@ -7,8 +7,8 @@ Order: inventory (reinstall software) → dotfiles → app configs → shell his
 
 Safety:
 * Idempotent: identical files are skipped, so it can be re-run any time.
-* Non-destructive: a differing existing file is kept as ``<file>.bushel-pre-restore``
-  (unless ``overwrite``).
+* Non-destructive: a differing existing file is kept as ``<file>.bushel-pre-restore``, and with the
+  date added if that name is taken (unless ``overwrite``).
 * ``dry_run`` reads the backup but changes nothing on this Mac.
 """
 
@@ -20,14 +20,15 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 import backup_config as bc
 import backup_manager as bm
 from state_manager import get_default_state_dir
 
 PRE_RESTORE_SUFFIX = ".bushel-pre-restore"
-FILE_CATEGORIES = ("dotfiles", "app_configs", "shell_history", "workspaces", "user_data")
-ORDER = ("inventory", "dotfiles", "app_configs", "shell_history", "secrets", "workspaces", "user_data")
+FILE_CATEGORIES = ("dotfiles", "app_configs", "shell_history", "workspaces", "user_data", "home")
+ORDER = ("inventory", "dotfiles", "app_configs", "shell_history", "secrets", "workspaces", "user_data", "home")
 PRIVATE_DIRS = (".ssh", ".gnupg", ".aws", ".kube", ".docker")
 
 
@@ -126,17 +127,16 @@ def _ensure_private_parents(target):
 
 def place_file(src, target, mode, dry_run, overwrite, stats, private=False):
     """Copy src → target with the pre-restore safety copy. Updates stats in place."""
-    if os.path.lexists(target) and not os.path.isdir(target):
-        if _same(src, target):
+    keep = None
+    if os.path.lexists(target) and (os.path.islink(target) or not os.path.isdir(target)):
+        if os.path.isfile(target) and _same(src, target):
             stats["unchanged"] += 1
             return
         stats["replaced"] += 1
         if dry_run:
             return
         if not overwrite:
-            keep = target + PRE_RESTORE_SUFFIX
-            if not os.path.lexists(keep):
-                os.rename(target, keep)
+            keep = _safety_name(target)
     else:
         stats["created"] += 1
         if dry_run:
@@ -148,12 +148,48 @@ def place_file(src, target, mode, dry_run, overwrite, stats, private=False):
     tmp = target + bm.PARTIAL_SUFFIX
     if os.path.lexists(tmp):
         os.remove(tmp)
-    os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))  # private until the final mode is set
-    shutil.copyfile(src, tmp)
-    os.chmod(tmp, mode)
-    st = os.stat(src)
-    os.utime(tmp, (st.st_atime, st.st_mtime))
-    os.replace(tmp, target)
+    try:
+        os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))  # private until the final mode is set
+        shutil.copyfile(src, tmp)
+        os.chmod(tmp, mode)
+        st = os.stat(src)
+        os.utime(tmp, (st.st_atime, st.st_mtime))
+        if keep:
+            os.rename(target, keep)  # only once the new copy is complete
+        try:
+            os.replace(tmp, target)
+        except OSError:
+            if keep:
+                os.rename(keep, target)
+            raise
+        _set_aside_logs(src, target, overwrite)
+    except OSError:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def _set_aside_logs(src, target, overwrite):
+    """A replaced database must not be opened with the old one's write-ahead log: that would corrupt it."""
+    if not any(os.path.lexists(target + x) for x in bm.SQLITE_SIDECARS) or not bm.is_sqlite(src):
+        return
+    for x in bm.SQLITE_SIDECARS:
+        if os.path.lexists(target + x) and not os.path.lexists(src + x):
+            if overwrite:
+                os.remove(target + x)
+            else:
+                os.rename(target + x, _safety_name(target + x))
+
+
+def _safety_name(target):
+    """Where to keep the file being replaced. Never an existing name: an earlier safety copy stays untouched."""
+    keep = target + PRE_RESTORE_SUFFIX
+    if os.path.lexists(keep):
+        keep = f"{keep}-{time.strftime(bm.STAMP_FMT)}"
+    base, n = keep, 2
+    while os.path.lexists(keep):
+        keep, n = f"{base}-{n}", n + 1
+    return keep
 
 
 def _new_stats():
@@ -208,37 +244,30 @@ class LibraryRestore:
                 os.remove(marker)
 
 
+def mode_for(cat, meta, rel):
+    """The permissions a file of this category is restored with."""
+    try:
+        return int(meta["modes"][rel], 8) & 0o777 | 0o400  # always readable by its owner
+    except (KeyError, TypeError, ValueError):
+        pass
+    if cat == "shell_history":
+        return 0o600  # backups made before permissions were recorded
+    return 0o755 if rel in meta["executables"] else 0o644
+
+
 def restore_tree(cat_dir, dry_run=False, overwrite=False, progress=None, handle_special=None):
     """Restore every file of a category folder (current/<category>)."""
     stats = _new_stats()
-    meta = {}
-    try:
-        with open(os.path.join(cat_dir, bm.META_FILE), "r", encoding="utf-8") as f:
-            meta = json.load(f)
-    except (OSError, ValueError):
-        pass
-    execs = set(meta.get("executables", []))
-    modes = meta.get("modes")
-    if not isinstance(modes, dict):
-        modes = {}
-
-    def mode_for(rel):
-        try:
-            mode = int(modes[rel], 8) & 0o777
-            return mode | 0o400  # always readable by its owner
-        except (KeyError, TypeError, ValueError):
-            pass
-        if os.path.basename(cat_dir.rstrip(os.sep)) == "shell_history":
-            return 0o600  # backups made before permissions were recorded
-        return 0o755 if rel in execs else 0o644
-
+    meta = bm.read_meta(cat_dir)
+    meta["executables"] = set(meta["executables"])
+    cat = os.path.basename(cat_dir.rstrip(os.sep))
     libs = LibraryRestore(dry_run, stats)
     for dirpath, dirnames, filenames in os.walk(cat_dir):
         rel_dir = os.path.relpath(dirpath, cat_dir)
         rel_dir = "" if rel_dir == "." else rel_dir
         for fn in filenames:
             rel = os.path.join(rel_dir, fn) if rel_dir else fn
-            if rel == bm.META_FILE or fn.endswith(bm.PARTIAL_SUFFIX):
+            if rel == bm.META_FILE or fn in bm.FINDER_FILES or fn.endswith(bm.PARTIAL_SUFFIX):
                 continue
             src = os.path.join(dirpath, fn)
             if handle_special and handle_special(rel, src, stats):
@@ -256,10 +285,21 @@ def restore_tree(cat_dir, dry_run=False, overwrite=False, progress=None, handle_
                 stats["notes"].append(f"not writable, skipped: {target}")
                 continue
             try:
-                place_file(src, target, mode_for(rel), dry_run, overwrite, stats)
+                place_file(src, target, mode_for(cat, meta, rel), dry_run, overwrite, stats)
             except OSError as e:
                 _fail(stats, f"{rel}: {e}")
-    for rel, link in (meta.get("symlinks") or {}).items():
+    for rel in meta["empty_dirs"]:
+        try:
+            mapped = libs.map(rel)
+            target = target_for(mapped) if mapped else None
+            if target is None or os.path.lexists(target):
+                continue
+            stats["created_dirs"] = stats.get("created_dirs", 0) + 1
+            if not dry_run:
+                os.makedirs(target, exist_ok=True)
+        except OSError as e:
+            _fail(stats, f"folder {rel}: {e}")
+    for rel, link in meta["symlinks"].items():
         try:
             mapped = libs.map(rel)
         except OSError as e:
@@ -280,6 +320,146 @@ def restore_tree(cat_dir, dry_run=False, overwrite=False, progress=None, handle_
                 _fail(stats, f"symlink {rel}: {e}")
     libs.finish(bool(stats["errors"]))
     return stats
+
+
+# --------------------------------------------------------------------------
+# Single files
+# --------------------------------------------------------------------------
+BROWSE_CATEGORIES = tuple(c for c in ORDER if c != "secrets")  # the bundle is encrypted; restore it as a whole
+BROWSE_LIMIT = 2000
+
+
+def _inside(base, rel):
+    """The path of rel inside base. Refuses anything that leads outside, also through a symlink."""
+    path = os.path.join(base, rel or "")
+    real, root = os.path.realpath(path), os.path.realpath(base)
+    if os.path.isabs(rel or "") or ".." in (rel or "").split(os.sep) or not (real + os.sep).startswith(root + os.sep):
+        raise RestoreError(f"Not a path inside the backup: {rel}")
+    return os.path.normpath(path)
+
+
+def _category_dir(md, cfg, machine_id, category):
+    if category not in BROWSE_CATEGORIES:
+        raise RestoreError(f"Files can be picked from: {', '.join(BROWSE_CATEGORIES)}")
+    mid, root = _pick_machine(md.base, machine_id, cfg)
+    return mid, os.path.join(root, "current", category)
+
+
+def browse(cfg, source, machine_id=None, category=None, rel=""):
+    """One folder of a backup: its subfolders, files and links. Without a category, the categories."""
+    with bm.MountedDestination(source, create=False) as md:
+        if not category:
+            mid, root = _pick_machine(md.base, machine_id, cfg)
+            cats = [c for c in BROWSE_CATEGORIES if os.path.isdir(os.path.join(root, "current", c))]
+            return {"machine_id": mid, "category": None, "path": "", "truncated": False,
+                    "entries": [{"name": c, "path": "", "category": c, "type": "dir"} for c in cats]}
+        mid, base = _category_dir(md, cfg, machine_id, category)
+        rel = (rel or "").strip(os.sep)
+        folder = _inside(base, rel)
+        out = []
+        try:
+            with os.scandir(folder) as it:
+                for e in it:
+                    if e.name == bm.META_FILE or e.name in bm.FINDER_FILES or e.name.endswith(bm.PARTIAL_SUFFIX):
+                        continue
+                    sub = os.path.join(rel, e.name) if rel else e.name
+                    st = e.stat(follow_symlinks=False)
+                    isdir = e.is_dir(follow_symlinks=False)
+                    out.append({"name": e.name, "path": sub, "type": "dir" if isdir else "file",
+                                "size": None if isdir else st.st_size, "mtime": st.st_mtime})
+        except OSError as e:
+            raise RestoreError(f"Cannot read {rel or category}: {e.strerror or e}") from e
+        for link, to in bm.read_meta(base)["symlinks"].items():
+            if os.path.dirname(link) == rel:
+                out.append({"name": os.path.basename(link), "path": link, "type": "link", "to": to})
+        out.sort(key=lambda x: (x["type"] != "dir", x["name"].lower()))
+        return {"machine_id": mid, "category": category, "path": rel, "truncated": len(out) > BROWSE_LIMIT,
+                "entries": out[:BROWSE_LIMIT]}
+
+
+def restore_paths(cfg, source, category, paths, machine_id=None, to=None, dry_run=False, overwrite=False,
+                  progress=None):
+    """Restore single files or folders of one category: in place, or copied under the folder ``to``."""
+    say = progress or (lambda m: None)
+    wanted = [str(p).strip(os.sep) for p in paths if str(p).strip(os.sep)]
+    if not wanted:
+        raise RestoreError("Nothing selected")
+    to = os.path.abspath(bc.expand_home(to)) if to else None
+    if not to and category == "inventory":
+        raise RestoreError("Inventory files have no place of their own; copy them to a folder")
+    if not to and any(part.endswith(bc.PHOTOS_SUFFIX) for p in wanted for part in p.split(os.sep)):
+        raise RestoreError("Files can't be put back into a Photos library one by one; copy them to a folder")
+    stats = _new_stats()
+    with bm.MountedDestination(source, create=False) as md:
+        mid, base = _category_dir(md, cfg, machine_id, category)
+        meta = bm.read_meta(base)
+        meta["executables"] = set(meta["executables"])
+        special = None if to or category != "app_configs" else _preferences_handler(dry_run)
+
+        def target(rel):
+            return os.path.join(to, rel) if to else target_for(rel)
+
+        def one(rel):
+            src = os.path.join(base, rel)
+            if special and special(rel, src, stats):
+                return
+            place_file(src, target(rel), mode_for(category, meta, rel), dry_run, overwrite, stats)
+
+        def guarded(rel, fn):
+            say(f"  {rel} → {target(rel)}")
+            try:
+                fn()
+            except OSError as e:
+                _fail(stats, f"{rel}: {e}")
+
+        def link(rel):
+            if os.path.lexists(target(rel)):
+                stats["unchanged"] += 1
+                return
+            stats["created"] += 1
+            if not dry_run:
+                os.makedirs(os.path.dirname(target(rel)), exist_ok=True)
+                os.symlink(meta["symlinks"][rel], target(rel))
+
+        for rel in wanted:
+            path = _inside(base, rel)
+            rel = os.path.relpath(path, base)
+            found = rel in meta["symlinks"] or os.path.isfile(path)
+            if os.path.isfile(path):
+                guarded(rel, lambda r=rel: one(r))
+            elif os.path.isdir(path):
+                found = True
+                for dirpath, dirnames, files in os.walk(path):
+                    if not to:
+                        dirnames[:] = [d for d in dirnames if not d.endswith(bc.PHOTOS_SUFFIX)]
+                    for fn in sorted(files):
+                        r = os.path.relpath(os.path.join(dirpath, fn), base)
+                        if r == bm.META_FILE or fn in bm.FINDER_FILES or fn.endswith(bm.PARTIAL_SUFFIX):
+                            continue
+                        guarded(r, lambda r=r: one(r))
+                for d in meta["empty_dirs"]:
+                    if bm._under_any(d, [rel]) and not dry_run:
+                        guarded(d, lambda d=d: os.makedirs(target(d), exist_ok=True))
+            for s in meta["symlinks"]:
+                if bm._under_any(s, [rel]):
+                    found = True
+                    guarded(s, lambda s=s: link(s))
+            if not found and not any(bm._under_any(d, [rel]) for d in meta["empty_dirs"]):
+                _fail(stats, f"{rel}: not in the backup")
+            elif not os.path.lexists(path) and not dry_run:
+                for d in meta["empty_dirs"]:
+                    if bm._under_any(d, [rel]):
+                        guarded(d, lambda d=d: os.makedirs(target(d), exist_ok=True))
+    return {"success": not stats["errors"], "dry_run": dry_run, "machine_id": mid, "category": category,
+            "to": to, "stats": stats}
+
+
+def print_paths_human(r):
+    s = r["stats"]
+    print(f"{'✅' if r['success'] else '❌'} {'Would restore' if r['dry_run'] else 'Restored'}: {s['created']} new, "
+          f"{s['replaced']} replaced, {s['unchanged']} unchanged" + (f" in {r['to']}" if r["to"] else ""))
+    for x in s["notes"] + s["error_samples"]:
+        print(f"   • {x}")
 
 
 # --------------------------------------------------------------------------
@@ -328,6 +508,34 @@ def restore_settings(src_dir, dry_run, stats, checklist):
 
 
 def restore_inventory(inv_dir, dry_run, install_software, say, checklist):
+    with bm.tool_path():
+        return _restore_inventory(inv_dir, dry_run, install_software, say, checklist)
+
+
+def _wanted(path):
+    return [ln.strip() for ln in _read(path).splitlines() if ln.strip()]
+
+
+def _install_each(kind, wanted, command, tool, go, stats, say, timeout=900):
+    """Install a list one by one with `command(item)`; what can't be installed now is listed as a note."""
+    if not wanted:
+        return
+    if not (go and shutil.which(tool)):
+        why = "" if go else "to install: "
+        stats["notes"].append(f"{kind}: {why}{', '.join(wanted)}" + (f" ({tool} is not installed yet)" if go else ""))
+        return
+    say(f"📦 {kind}: {len(wanted)} item(s)…")
+    failed = []
+    for item in wanted:
+        if bm._run(command(item), timeout=timeout)[0] == 0:
+            stats["installed"].append(f"{kind}:{item}")
+        else:
+            failed.append(item)
+    if failed:
+        stats["notes"].append(f"{kind}: could not install {', '.join(failed)}")
+
+
+def _restore_inventory(inv_dir, dry_run, install_software, say, checklist):
     stats = _new_stats()
     stats["installed"] = []
     brewfile = os.path.join(inv_dir, "Brewfile")
@@ -346,37 +554,39 @@ def restore_inventory(inv_dir, dry_run, install_software, say, checklist):
     elif os.path.isfile(brewfile):
         _fail(stats, "Homebrew not installed: run `bushel setup` first")
 
-    vsc = os.path.join(inv_dir, "vscode-extensions.txt")
-    if os.path.isfile(vsc) and "vscode " not in _read(brewfile) and shutil.which("code"):
-        _, have, _ = bm._run(["code", "--list-extensions"], timeout=120)
-        have = set(have.lower().split())
-        want = [ln.split("@")[0].strip() for ln in _read(vsc).splitlines() if ln.strip()]
-        todo = [w for w in want if w.lower() not in have]
-        stats["notes"].append(f"VS Code: {len(todo)} extension(s) to install")
-        if install_software and not dry_run:
-            for ext in todo:
-                if bm._run(["code", "--install-extension", ext], timeout=300)[0] == 0:
-                    stats["installed"].append(f"vscode:{ext}")
+    go = install_software and not dry_run
+    inv = lambda name: os.path.join(inv_dir, name)  # noqa: E731
+    for tool, name, label in (("code", "vscode-extensions.txt", "VS Code"),
+                              ("code-insiders", "vscode-insiders-extensions.txt", "VS Code Insiders")):
+        want = [w.split("@")[0] for w in _wanted(inv(name))]
+        if not want or (tool == "code" and "vscode " in _read(brewfile)):
+            continue
+        have = set()
+        if shutil.which(tool):
+            have = set(bm._run([tool, "--list-extensions"], timeout=120)[1].lower().split())
+        _install_each(f"{label} extensions", [w for w in want if w.lower() not in have],
+                      lambda x, t=tool: [t, "--install-extension", x], tool, go, stats, say, 300)
 
-    pipx = os.path.join(inv_dir, "pipx.txt")
-    if os.path.isfile(pipx):
-        pkgs = [ln.split()[0] for ln in _read(pipx).splitlines() if ln.strip()]
-        if install_software and not dry_run and shutil.which("pipx"):
-            for p in pkgs:
-                if bm._run(["pipx", "install", p], timeout=600)[0] == 0:
-                    stats["installed"].append(f"pipx:{p}")
-        else:
-            stats["notes"].append(f"pipx: {', '.join(pkgs)}")
-
-    uvt = os.path.join(inv_dir, "uv-tools.txt")
-    if os.path.isfile(uvt):
-        tools = [ln.split()[0] for ln in _read(uvt).splitlines() if ln.strip() and not ln.startswith("-")]
-        if install_software and not dry_run and shutil.which("uv"):
-            for t in tools:
-                if bm._run(["uv", "tool", "install", t], timeout=600)[0] == 0:
-                    stats["installed"].append(f"uv:{t}")
-        else:
-            stats["notes"].append(f"uv tools: {', '.join(tools)}")
+    _install_each("pipx", [w.split()[0] for w in _wanted(inv("pipx.txt")) if not w.startswith("package ")],
+                  lambda x: ["pipx", "install", x], "pipx", go, stats, say)
+    _install_each("uv tools", [w.split()[0] for w in _wanted(inv("uv-tools.txt")) if not w.startswith("-")],
+                  lambda x: ["uv", "tool", "install", x], "uv", go, stats, say)
+    _install_each("rustup toolchains", [w.split()[0] for w in _wanted(inv("rustup-toolchains.txt"))
+                                        if "no installed toolchains" not in w],
+                  lambda x: ["rustup", "toolchain", "install", x], "rustup", go, stats, say)
+    # unindented lines are "name v1.2.3:"; a path in brackets means it was built from a local folder
+    crates = [ln.split()[0] for ln in _read(inv("cargo-installs.txt")).splitlines()
+              if ln.strip() and not ln[0].isspace() and "(" not in ln]
+    _install_each("cargo", crates, lambda x: ["cargo", "install", x], "cargo", go, stats, say, 3600)
+    _install_each("Go tools", _wanted(inv("go-tools.txt")), lambda x: ["go", "install", x], "go", go, stats, say)
+    for name, label, cmd in (("nvm-node.txt", "Node versions (nvm)", "nvm install"),
+                             ("sdkman.txt", "SDKMAN", "sdk install")):
+        for w in _wanted(inv(name)):
+            if name == "nvm-node.txt" and os.path.isdir(os.path.join(bc.home_dir(), ".nvm/versions/node", w)):
+                continue
+            if name == "sdkman.txt" and os.path.isdir(os.path.join(bc.home_dir(), ".sdkman/candidates", *w.split())):
+                continue
+            checklist.append(f"{label}: {cmd} {w}")
 
     npmg = os.path.join(inv_dir, "npm-global.json")
     if os.path.isfile(npmg):
@@ -384,9 +594,11 @@ def restore_inventory(inv_dir, dry_run, install_software, say, checklist):
             deps = [d for d in json.loads(_read(npmg)).get("dependencies", {}) if d not in ("npm", "corepack")]
         except ValueError:
             deps = []
-        if deps and install_software and not dry_run and shutil.which("npm"):
+        if deps and go and shutil.which("npm"):
             if bm._run(["npm", "install", "-g", *deps], timeout=900)[0] == 0:
                 stats["installed"].append(f"npm:{','.join(deps)}")
+            else:
+                stats["notes"].append(f"npm -g: could not install {', '.join(deps)}")
         elif deps:
             stats["notes"].append(f"npm -g: {', '.join(deps)}")
 
@@ -405,8 +617,16 @@ def restore_inventory(inv_dir, dry_run, install_software, say, checklist):
                 shutil.copyfile(os.path.join(la_dir, fn), target)
             stats["created"] += 1
 
-    if os.path.isfile(os.path.join(inv_dir, "crontab.txt")):
-        checklist.append(f"Re-create your crontab if still needed: crontab {os.path.join(inv_dir, 'crontab.txt')}")
+    if os.path.isfile(inv("crontab.txt")):
+        # the backup is unmounted after the restore, so the checklist must name a file on this Mac
+        local = os.path.join(get_default_state_dir(), "restored-crontab.txt")
+        if not dry_run:
+            try:
+                os.makedirs(os.path.dirname(local), exist_ok=True)
+                shutil.copyfile(inv("crontab.txt"), local)
+            except OSError as e:
+                _fail(stats, f"crontab: {e}")
+        checklist.append(f"Re-create your crontab if still needed: crontab {local}")
 
     try:
         apps = json.loads(_read(os.path.join(inv_dir, "applications.json"))).get("manual", [])
@@ -571,7 +791,7 @@ def restore(cfg, source, machine_id=None, categories=None, dry_run=False, passph
             if st.get("errors"):
                 result["success"] = False
     if any(s.get("replaced") for s in result["steps"].values()) and not overwrite:
-        checklist.append(f"Existing files that differed were kept as *{PRE_RESTORE_SUFFIX}; review & delete them")
+        checklist.append(f"Existing files that differed were kept as *{PRE_RESTORE_SUFFIX}*; review & delete them")
     result["checklist"] = checklist + DEFAULT_CHECKLIST
     result["finished_at"] = bm.now_iso()
     if not dry_run:

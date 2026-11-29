@@ -4,6 +4,9 @@
   gather_facts: false
   vars_files:
     - ../group_vars/all.yml
+    # The user's own settings win over the release defaults
+    - - "{{ lookup('env', 'BUSHEL_SETTINGS_FILE') | default(lookup('env', 'HOME') ~ '/.config/bushel/settings.yml', true) }}"
+      - ../group_vars/empty.yml
   roles:
     - role: update_brew
       tags: [brew, casks, packages, update]

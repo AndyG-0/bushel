@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-10-31T21:30:00Z",
+  "updated_at": "2026-11-29T20:00:00Z",
   "repository": "https://github.com/AndyG-0/bushel",
   "bootstrap_url": "https://andyg-0.github.io/bushel/bootstrap.sh",
   "default_channel": "stable",
   "channels": {
     "stable": {
-      "tag": "v1.0.0",
+      "tag": "v1.1.0",
       "description": "Production-verified stable release channel for daily macOS provisioning and maintenance.",
       "notes": "Includes full MacBook blueprint setup, CLI/GUI parity, Homebrew auto-update, and safe cleanup."
     },
