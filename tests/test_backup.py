@@ -63,7 +63,8 @@ class Sandbox(unittest.TestCase):
         self.dest = os.path.join(self.tmp, "dest")
         os.makedirs(self.home)
         self.env = mock.patch.dict(os.environ, {"HOME": self.home, "BUSHEL_CONFIG_DIR": self.cfg_dir,
-                                                "BUSHEL_STATE_DIR": self.state_dir})
+                                                "BUSHEL_STATE_DIR": self.state_dir,
+                                                "BUSHEL_SETTINGS_FILE": os.path.join(self.cfg_dir, "settings.yml")})
         self.env.start()
 
     def tearDown(self):
@@ -459,6 +460,30 @@ class TestRestore(Sandbox):
         self.assertEqual(read(bc.get_config_path()), toml)  # already configured: left alone
         self.assertTrue(os.path.exists(bc.get_config_path() + ".from-backup"))
         self.assertEqual(len(checklist), 1)
+
+    def test_user_settings_round_trip(self):
+        self.config()
+        out = os.path.join(self.tmp, "settings")
+        old_mac = os.path.join(self.tmp, "old-settings.yml")
+        write(old_mac, "schedule_auto_pull: true\nschedule_rerun_playbook: false\nrelease_channel: edge\n")
+        with mock.patch.dict(os.environ, {"BUSHEL_SETTINGS_FILE": old_mac}):
+            self.assertIn("settings.yml", bm.copy_bushel_settings(out))
+        new_mac = os.path.join(self.tmp, "new-settings.yml")
+        write(new_mac, "release_channel: stable\n")  # what bootstrap writes on a new Mac
+        with mock.patch.dict(os.environ, {"BUSHEL_SETTINGS_FILE": new_mac}):
+            stats, checklist = rm._new_stats(), []
+            rm.restore_settings(out, True, stats, checklist)
+            self.assertEqual(read(new_mac), "release_channel: stable\n")  # dry run writes nothing
+            stats, checklist = rm._new_stats(), []
+            rm.restore_settings(out, False, stats, checklist)
+            import user_settings
+            self.assertEqual(user_settings.user_values(), {"release_channel": "stable", "schedule_auto_pull": True,
+                                                           "schedule_rerun_playbook": False})
+            self.assertEqual(stats["errors"], 0)
+            self.assertEqual(len(checklist), 1)
+            self.assertIn("release_channel", checklist[0])
+            rm.restore_settings(out, False, rm._new_stats(), [])  # again: nothing changes
+            self.assertEqual(len(user_settings.user_values()), 3)
 
     def test_sandbox_never_imports_preferences(self):
         with mock.patch.object(rm, "real_home", return_value=False), mock.patch.object(bm, "_run") as run:
