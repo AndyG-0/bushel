@@ -159,7 +159,7 @@ def fetch_channels_manifest(manifest_url=None, timeout=5):
         "schema_version": 1,
         "_source": "builtin_default",
         "channels": {
-            "stable": {"tag": "v1.1.1", "description": "Stable release channel"},
+            "stable": {"tag": "v1.1.2", "description": "Stable release channel"},
             "test": {"tag": "v1.1.0-rc.1", "description": "Test release channel"},
             "edge": {"tag": "v1.1.0-edge", "description": "Edge release channel"},
         },

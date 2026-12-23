@@ -72,8 +72,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
         python-version: ["3.11", "3.12", "3.13"]
+        # One macOS job: GitHub cancels jobs that wait 15 minutes for one of its scarce macOS runners
+        include:
+          - os: macos-latest
+            python-version: "3.12"
 
     steps:
       - name: Checkout Code

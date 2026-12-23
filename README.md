@@ -24,6 +24,7 @@ curl -fsSL https://andyg-0.github.io/bushel/bootstrap.sh | bash
 # Or bootstrap a specific channel (stable, test, edge) and optionally run full setup immediately:
 curl -fsSL https://andyg-0.github.io/bushel/bootstrap.sh | bash -s -- --channel stable --setup
 ```
+Run it from an administrator account. If Homebrew is missing, its installer asks for your Mac login password and for Return. The install adds `~/.local/bin` to PATH in `~/.zprofile` (or your bash profile): open a new Terminal window afterwards, or run the `export PATH=…` line it prints.
 
 ### Option B: Clone for Local Development & Isolated Testing
 ```bash
