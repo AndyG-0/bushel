@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.0 - 2026-12-23
+- Restore looks up manually installed apps in Homebrew and writes a script that installs the ones it has, plus Node (nvm) and SDKMAN versions. The rest are listed to reinstall by hand.
+- Restore writes a separate script for LaunchAgents and the crontab, which shows each one and asks first. Both replace the long list of commands; a dry run shows what they would contain.
+
 ## 1.1.2 - 2026-12-23
 - The one-line install asks for your password when Homebrew needs it. It used to fail on a Mac without Homebrew.
 - The one-line install adds `~/.local/bin` (and Homebrew) to PATH in your shell profile, so `bushel` is found in new Terminal windows, and prints the line to run for the current one.

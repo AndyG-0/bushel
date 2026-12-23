@@ -273,7 +273,7 @@ On the **new** Mac:
    - Software is reinstalled from the inventory.
    - Existing files that differ are kept as `*.bushel-pre-restore*`.
    - Secrets are unlocked with your passphrase.
-4. Work through the printed post-restore checklist (sign-ins, `ssh-add`, LaunchAgents to load), then run `bushel backup setup` (or TUI [7] → [U], or the GUI wizard) to start backing up the new Mac.
+4. Work through the printed post-restore checklist: a script that installs the manually installed apps Homebrew has, a separate one for LaunchAgents and the crontab, the apps left to reinstall by hand, sign-ins and `ssh-add`. Then run `bushel backup setup` (or TUI [7] → [U], or the GUI wizard) to start backing up the new Mac.
 
 ---
 

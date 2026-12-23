@@ -392,7 +392,8 @@ class TestRestore(Sandbox):
         write(f"{inv}/crontab.txt", "0 1 * * * x\n")
         checklist = []
         rm.restore_inventory(inv, False, False, lambda m: None, checklist)
-        path = next(c for c in checklist if "crontab" in c).split()[-1]
+        script = read(next(c for c in checklist if "crontab" in c).split()[-1])
+        path = next(ln for ln in script.splitlines() if ln.startswith("restore_crontab /")).split()[-1]
         self.assertFalse(path.startswith(inv))
         self.assertEqual(read(path), "0 1 * * * x\n")
 
@@ -415,7 +416,7 @@ class TestRestore(Sandbox):
         self.assertNotIn("cargo install mine", calls)
         self.assertEqual([c for c in calls if c.startswith("pipx")], ["pipx install black"])
         self.assertIn("cargo: could not install ripgrep", st["notes"])
-        self.assertTrue(any("sdk install java 21-tem" in c for c in checklist))
+        self.assertIn("\nsdkman java 21-tem\n", read(st["scripts"]["software"]))
 
     def test_permissions_survive_restore(self):
         write(f"{self.home}/.zsh_history", "ls\n", 0o600)

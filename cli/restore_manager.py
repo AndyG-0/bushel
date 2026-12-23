@@ -12,9 +12,11 @@ Safety:
 * ``dry_run`` reads the backup but changes nothing on this Mac.
 """
 
+import filecmp
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -24,6 +26,7 @@ import time
 
 import backup_config as bc
 import backup_manager as bm
+import restore_scripts as rs
 from state_manager import get_default_state_dir
 
 PRE_RESTORE_SUFFIX = ".bushel-pre-restore"
@@ -607,14 +610,11 @@ def _restore_inventory(inv_dir, dry_run, install_software, say, checklist):
               if ln.strip() and not ln[0].isspace() and "(" not in ln]
     _install_each("cargo", crates, lambda x: ["cargo", "install", x], "cargo", go, stats, say, 3600)
     _install_each("Go tools", _wanted(inv("go-tools.txt")), lambda x: ["go", "install", x], "go", go, stats, say)
-    for name, label, cmd in (("nvm-node.txt", "Node versions (nvm)", "nvm install"),
-                             ("sdkman.txt", "SDKMAN", "sdk install")):
-        for w in _wanted(inv(name)):
-            if name == "nvm-node.txt" and os.path.isdir(os.path.join(bc.home_dir(), ".nvm/versions/node", w)):
-                continue
-            if name == "sdkman.txt" and os.path.isdir(os.path.join(bc.home_dir(), ".sdkman/candidates", *w.split())):
-                continue
-            checklist.append(f"{label}: {cmd} {w}")
+    # nvm and sdk are shell functions, so a script the user runs installs these
+    node = [w for w in _wanted(inv("nvm-node.txt"))
+            if not os.path.isdir(os.path.join(bc.home_dir(), ".nvm/versions/node", w))]
+    sdkman = [w for w in _wanted(inv("sdkman.txt"))
+              if not os.path.isdir(os.path.join(bc.home_dir(), ".sdkman/candidates", *w.split()))]
 
     npmg = os.path.join(inv_dir, "npm-global.json")
     if os.path.isfile(npmg):
@@ -632,38 +632,75 @@ def _restore_inventory(inv_dir, dry_run, install_software, say, checklist):
 
     restore_settings(os.path.join(inv_dir, bm.SETTINGS_DIR), dry_run, stats, checklist)
 
+    agents = []
     la_dir = os.path.join(inv_dir, "LaunchAgents")
     if os.path.isdir(la_dir):
         dst_dir = os.path.expanduser("~/Library/LaunchAgents")
         for fn in sorted(os.listdir(la_dir)):
-            target = os.path.join(dst_dir, fn)
-            if os.path.exists(target):
+            src, target = os.path.join(la_dir, fn), os.path.join(dst_dir, fn)
+            if not fn.endswith(".plist"):
                 continue
-            checklist.append(f"Review & load restored LaunchAgent: launchctl bootstrap gui/$(id -u) {target}")
+            if os.path.exists(target):
+                if filecmp.cmp(src, target, shallow=False):  # restored earlier, maybe not loaded yet
+                    agents.append((target, *rs.agent_info(src)))
+                continue
+            agents.append((target, *rs.agent_info(src)))
             if not dry_run:
                 os.makedirs(dst_dir, exist_ok=True)
-                shutil.copyfile(os.path.join(la_dir, fn), target)
+                shutil.copyfile(src, target)
             stats["created"] += 1
 
+    crontab = None
     if os.path.isfile(inv("crontab.txt")):
-        # the backup is unmounted after the restore, so the checklist must name a file on this Mac
-        local = os.path.join(get_default_state_dir(), "restored-crontab.txt")
+        # the backup is unmounted after the restore, so the script must name a file on this Mac
+        crontab = os.path.join(get_default_state_dir(), "restored-crontab.txt")
         if not dry_run:
             try:
-                os.makedirs(os.path.dirname(local), exist_ok=True)
-                shutil.copyfile(inv("crontab.txt"), local)
+                os.makedirs(os.path.dirname(crontab), exist_ok=True)
+                shutil.copyfile(inv("crontab.txt"), crontab)
             except OSError as e:
                 _fail(stats, f"crontab: {e}")
-        checklist.append(f"Re-create your crontab if still needed: crontab {local}")
+                crontab = None
 
     try:
         apps = json.loads(_read(os.path.join(inv_dir, "applications.json"))).get("manual", [])
     except ValueError:
         apps = []
-    missing_apps = [a for a in apps if not os.path.exists(os.path.join("/Applications", a["name"] + ".app"))]
+    missing_apps = [a for a in apps if not any(os.path.exists(os.path.join(d, a["name"] + ".app"))
+                                               for d in ("/Applications", os.path.expanduser("~/Applications")))]
+    catalog = None
+    if missing_apps:
+        say(f"🔎 Looking up {len(missing_apps)} manually installed app(s) in Homebrew…")
+        catalog = rs.cask_catalog()
+        if catalog is None:
+            stats["notes"].append("Homebrew's app list could not be downloaded, so apps were not looked up; "
+                                  "run the restore again when online")
+    brew_apps, hand_apps = rs.match_apps(missing_apps, catalog)
     stats["manual_apps"] = [a["name"] for a in missing_apps]
-    for a in missing_apps:
-        checklist.append(f"Reinstall manually: {a['name']} {a.get('version', '')} (try `brew search --cask \"{a['name']}\"`)")
+    stats["homebrew_searched"] = catalog is not None
+    stats["homebrew_apps"], stats["reinstall_by_hand"] = brew_apps, hand_apps
+    stats["node_versions"], stats["sdkman_versions"] = node, sdkman
+    stats["background_jobs"] = [label for _, label, _, _ in agents] + (["crontab"] if crontab else [])
+
+    stats["scripts"] = {}
+    for kind, name, text, todo in (
+            ("software", rs.SOFTWARE_SCRIPT, rs.software_script(brew_apps, node, sdkman),
+             "Install the software listed above"),
+            ("background_jobs", rs.JOBS_SCRIPT, rs.jobs_script(agents, crontab),
+             "Turn on LaunchAgents and the crontab (asks before each one)")):
+        if not text:
+            continue
+        path = os.path.join(get_default_state_dir(), name)
+        if not dry_run:
+            try:
+                rs.save(path, text)
+            except OSError as e:
+                _fail(stats, f"{name}: {e}")
+                continue
+        stats["scripts"][kind] = path
+        checklist.append(f"{todo}: bash {shlex.quote(path)}" + (" (the restore creates it)" if dry_run else ""))
+    if hand_apps:
+        checklist.append(f"Reinstall {len(hand_apps)} app(s) by hand (listed above)")
     return stats
 
 
@@ -832,6 +869,30 @@ def restore(cfg, source, machine_id=None, categories=None, dry_run=False, passph
     return result
 
 
+def _print_software(st, dry_run):
+    """What the generated scripts cover, and what no script can reinstall."""
+    lines = [f"{a['name']} → {a['cask']}" + (f"  ({a['description']})" if a["description"] else "")
+             for a in st.get("homebrew_apps", [])]
+    lines += [f"Node {v} (nvm)" for v in st.get("node_versions", [])]
+    lines += [f"{v} (SDKMAN)" for v in st.get("sdkman_versions", [])]
+    for title, items in ((f"📦 {'Would go' if dry_run else 'Put'} into the software script:", lines),
+                         ("⚙️  Background jobs, in a script of their own:", st.get("background_jobs", []))):
+        if items:
+            print("-" * 78)
+            print(title)
+            for x in items:
+                print(f"   • {x}")
+    if st.get("reinstall_by_hand"):
+        print("-" * 78)
+        why = "no clear match in Homebrew" if st.get("homebrew_searched") else "Homebrew was not searched"
+        print(f"✋ Reinstall by hand ({why}):")
+        for a in st["reinstall_by_hand"]:
+            maybe = f"  (maybe: {', '.join(a['maybe'])})" if a["maybe"] else ""
+            print(f"   • {a['name']} {a['version']}".rstrip() + maybe)
+        if any(a["maybe"] for a in st["reinstall_by_hand"]):
+            print("   If a suggestion is the right app: brew install --cask <suggestion>")
+
+
 def print_human(r):
     print("=" * 78)
     print(f"♻️  Restore {'plan (dry run) ' if r['dry_run'] else ''}from {r['source']} — machine '{r.get('machine_id')}'")
@@ -846,6 +907,7 @@ def print_human(r):
             print(f"      missing: {m}")
         for e in st.get("error_samples", [])[:5]:
             print(f"      error: {e}")
+    _print_software(r["steps"].get("inventory", {}), r["dry_run"])
     print("-" * 78)
     print("📋 Next steps:")
     for c in r.get("checklist", []):
