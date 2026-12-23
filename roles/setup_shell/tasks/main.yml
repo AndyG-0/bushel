@@ -55,6 +55,12 @@
   failed_when: false
   when: (setup_nerd_fonts | default(true)) and not (dry_run | default(false))
 
+# Before Oh My Zsh, which creates a ~/.zshrc of its own that does not load ~/.zshrc.d
+- name: "Check if ~/.zshrc exists before Oh My Zsh is installed"
+  ansible.builtin.stat:
+    path: "{{ user_home }}/.zshrc"
+  register: zshrc_stat
+
 - name: "Check if Oh My Zsh is installed"
   ansible.builtin.stat:
     path: "{{ user_home }}/.oh-my-zsh/oh-my-zsh.sh"
@@ -141,12 +147,7 @@
     force: false
   when: (setup_shell_zsh | default(true)) and not (dry_run | default(false))
 
-- name: "Check if ~/.zshrc exists"
-  ansible.builtin.stat:
-    path: "{{ user_home }}/.zshrc"
-  register: zshrc_stat
-
-- name: "Create blueprint ~/.zshrc if missing"
+- name: "Create blueprint ~/.zshrc if there was none"
   ansible.builtin.copy:
     dest: "{{ user_home }}/.zshrc"
     mode: '0644'

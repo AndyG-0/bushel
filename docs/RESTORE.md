@@ -8,7 +8,7 @@
 Before erasing the old Mac, `bushel backup run`, `bushel backup verify` and `bushel doctor` must all succeed. `verify` lists files edited since the backup separately; they are not a problem. It doesn't open the secrets bundle; `doctor` does, with the passphrase in this Mac's Keychain. Check that the one in your password manager is the same.
 
 ## Steps on the new Mac
-1. Install Bushel, then run `bushel setup`.
+1. Install Bushel (enter your Mac login password when Homebrew asks), open a new Terminal window, then run `bushel setup`.
 2. Sign in to the App Store, so App Store apps can install.
 3. See what is there: `bushel restore list --from smb://<host>/<share>/<folder>`. `--from` also takes a folder path or a configured destination name. If macOS asks to allow access to a network volume, choose **Allow**.
 4. Preview: add `--dry-run` to `bushel restore --from <source>`. Nothing is changed.

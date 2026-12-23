@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.2 - 2026-12-23
+- The one-line install asks for your password when Homebrew needs it. It used to fail on a Mac without Homebrew.
+- The one-line install adds `~/.local/bin` (and Homebrew) to PATH in your shell profile, so `bushel` is found in new Terminal windows, and prints the line to run for the current one.
+- It stops with an explanation when Homebrew can't be installed, and an interrupted download no longer runs half a script.
+- `bushel setup` on a new Mac creates Bushel's `~/.zshrc`. Oh My Zsh's own one was left in place, which doesn't load `~/.zshrc.d`.
+
 ## 1.1.1 - 2026-12-23
 - `settings.yml` (update channel, auto-pull, rerun setup, cleanup and update choices) is now backed up with the inventory and restored: values the new Mac doesn't set yet are added, and ones it already has are kept and listed. In 1.1.0 these settings were in no backup.
 

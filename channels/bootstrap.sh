@@ -5,6 +5,83 @@
 #   2. Local repository install:    ./scripts/bootstrap.sh [--channel stable|test|edge] [--setup]
 set -e
 
+BREW_INSTALLER_URL="https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
+
+# True when someone can answer a prompt. Under `curl | bash` stdin is the script, but the terminal is still there.
+can_prompt() {
+    [[ -z "${NONINTERACTIVE:-}" ]] && [[ -z "${CI:-}" ]] && { true < /dev/tty; } 2>/dev/null
+}
+
+install_homebrew() {
+    local installer
+    if ! installer="$(curl -fsSL "$BREW_INSTALLER_URL")" || [[ -z "$installer" ]]; then
+        echo "❌ Could not download the Homebrew installer from $BREW_INSTALLER_URL." >&2
+        echo "💡 Check the network connection, then run this again." >&2
+        exit 1
+    fi
+
+    # The installer needs sudo, and only asks for a password when its stdin is a terminal
+    local status=0
+    if can_prompt; then
+        echo "🍺 Homebrew not found. Installing it: enter your Mac login password when asked, then press Return."
+        /bin/bash -c "$installer" < /dev/tty || status=$?
+    else
+        echo "🍺 Homebrew not found. Installing it without prompts (no terminal available)..."
+        NONINTERACTIVE=1 /bin/bash -c "$installer" < /dev/null || status=$?
+    fi
+
+    if [[ -x "/opt/homebrew/bin/brew" ]]; then
+        eval "$(/opt/homebrew/bin/brew shellenv)"
+    elif [[ -x "/usr/local/bin/brew" ]]; then
+        eval "$(/usr/local/bin/brew shellenv)"
+    fi
+    if [[ "$status" -ne 0 ]] || ! command -v brew &>/dev/null; then
+        echo "❌ Homebrew was not installed (see above)." >&2
+        echo "💡 Run this in Terminal from an administrator account, or install Homebrew from https://brew.sh first, then run this again." >&2
+        exit 1
+    fi
+}
+
+# Make `bushel` and `brew` available in new terminals
+add_to_login_path() {
+    local profile="$HOME/.zprofile" candidate
+    if [[ "$(basename "${SHELL:-zsh}")" == "bash" ]]; then
+        # bash reads only the first of these that exists, so a new .bash_profile would hide the others
+        profile="$HOME/.bash_profile"
+        for candidate in .bash_profile .bash_login .profile; do
+            if [[ -f "$HOME/$candidate" ]]; then
+                profile="$HOME/$candidate"
+                break
+            fi
+        done
+    fi
+
+    # Already set, by an earlier run or by the user
+    if grep -qE '^[^#]*\.local/bin' "$profile" 2>/dev/null; then
+        return 0
+    fi
+    if { cat >> "$profile"; } 2>/dev/null << 'EOF'
+
+# >>> bushel PATH >>>
+if [ -x /opt/homebrew/bin/brew ]; then
+    eval "$(/opt/homebrew/bin/brew shellenv)"
+elif [ -x /usr/local/bin/brew ]; then
+    eval "$(/usr/local/bin/brew shellenv)"
+fi
+export PATH="$HOME/.local/bin:$PATH"
+# <<< bushel PATH <<<
+EOF
+    then
+        echo "🔗 Added ~/.local/bin to PATH in $profile"
+    else
+        echo "⚠️  Could not write $profile. Add this line to your shell profile: export PATH=\"\$HOME/.local/bin:\$PATH\"" >&2
+    fi
+}
+
+# Everything runs from main, called on the last line: bash then reads the whole script before running it,
+# so a partial download does nothing and commands started here can't swallow the rest of a piped script.
+main() {
+CALLER_PATH="$PATH"
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/opt/podman/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
 TARGET_CHANNEL="${BUSHEL_CHANNEL:-}"
@@ -86,13 +163,7 @@ if [[ "$SKIP_DEPS" == "false" ]]; then
     # 3. Ensure Homebrew is installed (macOS)
     if [[ "$(uname -s)" == "Darwin" ]]; then
         if ! command -v brew &>/dev/null; then
-            echo "🍺 Homebrew not found. Installing Homebrew non-interactively..."
-            NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-            if [[ -x "/opt/homebrew/bin/brew" ]]; then
-                eval "$(/opt/homebrew/bin/brew shellenv)"
-            elif [[ -x "/usr/local/bin/brew" ]]; then
-                eval "$(/usr/local/bin/brew shellenv)"
-            fi
+            install_homebrew
         else
             echo "✅ Homebrew is already installed ($(brew --version | head -n 1))."
         fi
@@ -317,6 +388,7 @@ exec "$CHANNEL_DIR/bushel" "$@"
 EOF
 chmod +x "$HOME/.local/bin/bushel"
 echo "🔗 Installed standalone global CLI launcher: $HOME/.local/bin/bushel (active channel: $TARGET_CHANNEL)"
+add_to_login_path
 
 # 8. Install Ansible Galaxy Collections if ansible-galaxy is available
 if [[ "$SKIP_DEPS" == "false" ]] && [[ -f "$CHANNEL_INSTALL_DIR/requirements.yml" ]] && command -v ansible-galaxy &>/dev/null; then
@@ -327,7 +399,11 @@ fi
 # 9. Run Full Setup Playbook ONLY if --setup or --full flag was explicitly passed
 if [[ "$RUN_SETUP" == "true" ]]; then
     echo "🚀 Running initial macOS Blueprint Setup playbook (channel: $TARGET_CHANNEL)..."
-    "$HOME/.local/bin/bushel" setup "${FORWARD_ARGS[@]}"
+    if [[ ! -t 0 ]] && can_prompt; then
+        "$HOME/.local/bin/bushel" setup "${FORWARD_ARGS[@]}" < /dev/tty
+    else
+        "$HOME/.local/bin/bushel" setup "${FORWARD_ARGS[@]}"
+    fi
 fi
 
 echo "============================================================="
@@ -339,3 +415,11 @@ fi
 echo "   • Launch TUI   : bushel"
 echo "   • Launch GUI   : bushel gui"
 echo "   • Check Status : bushel status"
+if [[ ":$CALLER_PATH:" != *":$HOME/.local/bin:"* ]]; then
+    echo ""
+    echo "👉 To use bushel in this window, run the line below. New Terminal windows don't need it."
+    echo "   export PATH=\"\$HOME/.local/bin:\$PATH\""
+fi
+}
+
+main "$@"
