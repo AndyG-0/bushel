@@ -23,7 +23,7 @@ jobs:
     name: Validate & Publish channels.json and bootstrap.sh
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -58,4 +58,33 @@ jobs:
 
       - name: Deploy to GitHub Pages
         id: deployment
+        continue-on-error: true
         uses: actions/deploy-pages@v5
+
+      # GitHub sometimes doesn't list the artifact yet right after the upload
+      - name: Wait before retrying the deployment
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+
+      - name: Retry the deployment
+        id: retry
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+
+      # The one-line install reads these files, so a stale copy must fail the run
+      - name: Check that the live files match
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
+        run: |
+          # Pages files may be cached for 10 minutes
+          deadline=$((SECONDS + 660))
+          for file in bootstrap.sh channels.json; do
+            until curl -fsS -m 20 "${PAGE_URL%/}/$file" | cmp -s - "channels/$file"; do
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "::error::$file at $PAGE_URL is not the version from this commit."
+                exit 1
+              fi
+              sleep 15
+            done
+            echo "$file is live."
+          done
