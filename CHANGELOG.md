@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.1 - 2026-12-23
+- `settings.yml` (update channel, auto-pull, rerun setup, cleanup and update choices) is now backed up with the inventory and restored: values the new Mac doesn't set yet are added, and ones it already has are kept and listed. In 1.1.0 these settings were in no backup.
+
 ## 1.1.0 - 2026-11-29
 - Secret files (`.env`, keys, ...) inside git-ignored folders are now captured in the encrypted bundle.
 - Setup wizard, CLI, TUI and GUI explain what honoring `.gitignore` leaves out of a backup.

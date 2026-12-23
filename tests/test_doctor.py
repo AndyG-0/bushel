@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -19,6 +20,7 @@ import backup_manager as bm  # noqa: E402
 import doctor  # noqa: E402
 
 PW = "correct horse battery"
+GB = 1024 ** 3
 
 
 class Base(Sandbox):
@@ -39,6 +41,8 @@ class Base(Sandbox):
             mock.patch.object(doctor, "open_bundle", self.fake_open),
             mock.patch.object(doctor, "check_version", lambda r: None),
             mock.patch.object(bm, "generate_inventory", self.fake_inventory),
+            # this Mac's own free space must not decide the result
+            mock.patch("shutil.disk_usage", return_value=shutil._ntuple_diskusage(500 * GB, 300 * GB, 200 * GB)),
         ]
         for p in self.patches:
             p.start()

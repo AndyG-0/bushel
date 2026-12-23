@@ -39,6 +39,7 @@ Order: `inventory` (software), `dotfiles`, `app_configs`, `shell_history`, `secr
 - A replaced database's leftover `-wal`, `-shm` and `-journal` files are set aside with it, so they are not applied to the restored copy. Quit apps and stop database servers before restoring.
 - Photos libraries are placed beside any existing one as `<name> (Bushel restore).photoslibrary`, never merged. Open it by holding Option while starting Photos. Music and TV libraries are restored in place.
 - Bushel's own settings (`backup.toml`, `backup-excludes`) are restored with the inventory. If backups are already configured on this Mac, they are saved as `backup.toml.from-backup` instead. The schedule is never turned on.
+- `settings.yml` (update channel, auto-pull, rerun, cleanup and update choices) comes back too: values this Mac doesn't set yet are added; a value it already has, such as the channel bootstrap chose, is kept and listed in the checklist.
 
 ## Options
 | Option | Effect |

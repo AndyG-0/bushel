@@ -485,6 +485,7 @@ def _read(path):
 
 def restore_settings(src_dir, dry_run, stats, checklist):
     """Bring back Bushel's own settings, unless backups are already configured on this Mac."""
+    restore_user_settings(src_dir, dry_run, stats, checklist)
     src = os.path.join(src_dir, bc.CONFIG_FILENAME)
     if not os.path.isfile(src):
         return
@@ -505,6 +506,33 @@ def restore_settings(src_dir, dry_run, stats, checklist):
         _fail(stats, f"Bushel settings: {e}")
         return
     stats["notes"].append("Bushel's backup settings (the schedule is not turned on)")
+
+
+def restore_user_settings(src_dir, dry_run, stats, checklist):
+    """Add the old Mac's settings.yml values (schedule, channel, updates) that this Mac doesn't set yet.
+
+    A value this Mac already has, such as the channel bootstrap just chose, is kept and listed.
+    """
+    import user_settings
+
+    src = os.path.join(src_dir, bm.USER_SETTINGS_FILENAME)
+    if not os.path.isfile(src):
+        return
+    try:
+        old = user_settings.parse(_read(src))
+        here = user_settings.user_values()
+        add = {k: v for k, v in old.items() if k not in here}
+        differ = sorted(k for k, v in old.items() if k in here and here[k] != v)
+        if add and not dry_run:
+            user_settings.save(add)
+    except (OSError, user_settings.SettingsError) as e:
+        _fail(stats, f"Bushel settings.yml: {e}")
+        return
+    if add:
+        stats["notes"].append(f"Bushel settings{' (would add)' if dry_run else ''}: {', '.join(sorted(add))}")
+    if differ:
+        checklist.append(f"Kept this Mac's Bushel settings for {', '.join(differ)}; the old Mac's are in {src} "
+                         f"(change with bushel schedule / bushel channel)")
 
 
 def restore_inventory(inv_dir, dry_run, install_software, say, checklist):

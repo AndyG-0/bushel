@@ -50,7 +50,8 @@ from state_manager import get_bushel_env, get_default_state_dir
 
 FORMAT_VERSION = 1
 META_FILE = ".bushel-meta.json"
-SETTINGS_DIR = "bushel-settings"  # inside the inventory: Bushel's own backup.toml & backup-excludes
+SETTINGS_DIR = "bushel-settings"  # inside the inventory: Bushel's backup.toml, backup-excludes & settings.yml
+USER_SETTINGS_FILENAME = "settings.yml"
 PARTIAL_SUFFIX = ".bushel-partial"
 STAMP_FMT = "%Y%m%d-%H%M%S"
 MTIME_TOLERANCE = 2.0
@@ -752,19 +753,24 @@ def generate_inventory(out_dir):
 
 
 def copy_bushel_settings(out_dir):
-    """Save Bushel's own backup settings. A password typed into an smb:// URL is never copied."""
+    """Save Bushel's own settings: backup.toml, backup-excludes and settings.yml (schedule, channel,
+    updates). A password typed into an smb:// URL is never copied."""
+    import user_settings
+
     done = []
-    for path in (bc.get_config_path(), bc.get_excludes_path()):
+    for path, name in ((bc.get_config_path(), None), (bc.get_excludes_path(), None),
+                       (user_settings.settings_path(), USER_SETTINGS_FILENAME)):
         try:
             with open(path, "r", encoding="utf-8") as f:
                 text = f.read()
         except OSError:
             continue
+        name = name or os.path.basename(path)
         os.makedirs(out_dir, exist_ok=True)
         text = re.sub(r"(smb://[^:@/\s\"']*):[^/\s\"']*@", r"\1@", text)
-        with open(os.path.join(out_dir, os.path.basename(path)), "w", encoding="utf-8") as f:
+        with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
             f.write(text)
-        done.append(os.path.basename(path))
+        done.append(name)
     return done
 
 

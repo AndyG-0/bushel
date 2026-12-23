@@ -6,7 +6,7 @@
   "default_channel": "stable",
   "channels": {
     "stable": {
-      "tag": "v1.1.0",
+      "tag": "v1.1.1",
       "description": "Production-verified stable release channel for daily macOS provisioning and maintenance.",
       "notes": "Includes full MacBook blueprint setup, CLI/GUI parity, Homebrew auto-update, and safe cleanup."
     },
