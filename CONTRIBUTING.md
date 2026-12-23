@@ -46,7 +46,8 @@ bushel/
 │   ├── backup_schedule.py      # io.bushel.backup LaunchAgent + pure is_due() catch-up decision
 │   ├── backup_cli.py           # `bushel backup …` / `bushel restore` subcommands & shared human printers
 │   ├── backup_setup.py         # Setup wizard shared by CLI/TUI/GUI: checklist, atomic apply_setup, prompt flow
-│   └── restore_manager.py      # Restore: reinstall inventory, place files (*.bushel-pre-restore), unlock secrets
+│   ├── restore_manager.py      # Restore: reinstall inventory, place files (*.bushel-pre-restore), unlock secrets
+│   └── restore_scripts.py      # Finds manual apps in Homebrew; writes the software and background-jobs scripts
 ├── gui/
 │   ├── server.py               # Zero-dependency ThreadingHTTPServer REST API + static asset server
 │   ├── backup_api.py           # /api/backup* & /api/restore endpoints + background job runner

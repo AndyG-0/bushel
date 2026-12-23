@@ -13,7 +13,7 @@ Before erasing the old Mac, `bushel backup run`, `bushel backup verify` and `bus
 3. See what is there: `bushel restore list --from smb://<host>/<share>/<folder>`. `--from` also takes a folder path or a configured destination name. If macOS asks to allow access to a network volume, choose **Allow**.
 4. Preview: add `--dry-run` to `bushel restore --from <source>`. Nothing is changed.
 5. Restore: `bushel restore --from <source>`, and enter the passphrase when asked.
-6. Work through the printed checklist.
+6. Work through the printed checklist. It names up to two scripts (see [Scripts for the rest](#scripts-for-the-rest)) and lists the apps to reinstall by hand.
 7. Only when the restore is complete, run `bushel backup setup`. A backup made earlier would mirror a half-restored Mac; files missing from it would move to `changed/` and be deleted after the retention period.
 
 The GUI (**💾 Backup & Restore**) and the TUI (screen **[7]**) offer the same restore.
@@ -41,6 +41,14 @@ Order: `inventory` (software), `dotfiles`, `app_configs`, `shell_history`, `secr
 - Bushel's own settings (`backup.toml`, `backup-excludes`) are restored with the inventory. If backups are already configured on this Mac, they are saved as `backup.toml.from-backup` instead. The schedule is never turned on.
 - `settings.yml` (update channel, auto-pull, rerun, cleanup and update choices) comes back too: values this Mac doesn't set yet are added; a value it already has, such as the channel bootstrap chose, is kept and listed in the checklist.
 
+## Scripts for the rest
+The restore looks up each manually installed app that this Mac doesn't have in Homebrew's app list, and writes two scripts to Bushel's state folder (normally `~/.local/state/bushel`). A dry run shows what would go into them and writes nothing.
+
+- `restore-software.sh` installs the apps Homebrew has, plus Node (nvm) and SDKMAN versions. One failure doesn't stop the rest, failures are listed at the end, and you can run it again. Homebrew installs the current version of an app, not the old Mac's.
+- `restore-background-jobs.sh` loads the restored LaunchAgents and the crontab. It shows what each one runs and asks first. If this Mac already has a crontab, a copy is kept.
+
+Read them before running; delete the line of anything you don't want. Apps without a clear match are listed as **Reinstall by hand**, with a suggestion if there is one. The whole app list is downloaded and searched on this Mac, so your app names are not sent anywhere. Without internet, all of them are listed by hand; run the restore again when online.
+
 ## Options
 | Option | Effect |
 |---|---|
@@ -60,9 +68,8 @@ The backup is plain files, so you can copy them by hand:
 `<destination>/<machine>/secrets/*.dmg` is a standard encrypted disk image. Open it in Finder with the passphrase; files are under `home/`.
 
 ## Not automatic
-- Apps that Homebrew and the App Store don't provide: see `manual` in `inventory/applications.json`.
+- Apps that Homebrew and the App Store don't provide: the restore lists them.
 - Sign-ins and licenses.
-- Node versions (nvm) and SDKMAN versions: the checklist lists them.
-- Your crontab (a copy is saved on this Mac), and loading restored LaunchAgents: the checklist prints the commands.
+- Manually installed apps that Homebrew has, Node (nvm) and SDKMAN versions, your crontab and loading LaunchAgents: run the two scripts above.
 - Dependencies in workspaces (`node_modules`, `.venv` and so on): reinstall them.
 - Photos whose originals are only in iCloud: they come from iCloud, not from this backup.
