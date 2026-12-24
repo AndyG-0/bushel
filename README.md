@@ -210,7 +210,7 @@ Bushel backs up **what can't be reinstalled** and records **what can**, so a new
 - `backup.toml`: destinations, schedule, categories, workspace roots, extra paths (`bushel backup config edit`).
 - `backup-excludes`: gitignore-style list of well-known dependency folders (`node_modules/`, `.venv/`, `target/`, `DerivedData/`, …), pre-filled and editable (`bushel backup excludes add|remove|reset`).
 
-**Would a restore work?** `bushel doctor` opens the latest encrypted bundle, restores a sample of files into a temporary folder and compares them, and checks the schedule, unreadable locations, free space, unpushed repositories and more. It changes nothing. Exit code 0 is ok, 1 warnings, 2 problems. `--quick` skips what needs the destination; `--json` lists everything. (`bushel status` only shows what was recorded.)
+**Would a restore work?** `bushel doctor` opens the latest encrypted bundle, restores a sample of files into a temporary folder and compares them, and checks the schedule, unreadable locations, free space, unpushed repositories, whether git signs commits with your GPG key and GitHub has it, and more. It changes nothing. Exit code 0 is ok, 1 warnings, 2 problems. `--quick` skips what needs the destination; `--json` lists everything. (`bushel status` only shows what was recorded.)
 
 A notification appears when a scheduled backup fails, is incomplete or is overdue, at most once a day per problem. Turn it off with `bushel doctor --no-alerts`.
 

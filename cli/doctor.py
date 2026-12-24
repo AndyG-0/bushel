@@ -22,6 +22,7 @@ import backup_config as bc
 import backup_manager as bm
 import backup_schedule
 import channel_manager
+import git_signing
 import restore_manager as rm
 import user_settings
 
@@ -220,6 +221,22 @@ def check_databases(r, cfg):
               "Add a dump command under [hooks] pre_backup (bushel backup config edit)", raw)
 
 
+def check_signing(r, online):
+    """A GPG key that git doesn't sign with, or GitHub can't verify. Silent without a key."""
+    res = git_signing.check(online=online)
+    title = "Git commit signing"
+    if not res["applies"]:
+        return
+    if res["problems"]:
+        return r.add("signing", title, WARN,
+                     f"{len(res['problems'])} step(s) left before GitHub shows commits signed with {res['key']} "
+                     "as Verified", "Run the commands shown, then check one commit: git log --show-signature -1. "
+                     "Don't want signed commits? git config --global commit.gpgsign false",
+                     [f"{p['what']}: " + "; ".join(p["commands"]) for p in res["problems"]])
+    r.add("signing", title, OK, f"Commits are signed with {res['key']}"
+          + (", and GitHub has the key" if res["github"] == "has" else ""))
+
+
 # --------------------------------------------------------------------------
 # The backup itself
 # --------------------------------------------------------------------------
@@ -407,6 +424,7 @@ def run(cfg=None, destinations=True, progress=None):
         r.guard("databases", "Database servers", check_databases, cfg)
         r.guard("offsite", "Copy away from home", check_offsite, cfg)
         r.guard("repos", "Git repositories", check_repos, cfg)
+    r.guard("signing", "Git commit signing", check_signing, destinations)
     r.guard("prune", "Container data", check_prune)
     r.guard("disk", "Space on this Mac", check_disk)
     r.guard("version", "Installed version", check_version)

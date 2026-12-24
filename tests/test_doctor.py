@@ -40,6 +40,7 @@ class Base(Sandbox):
             mock.patch.object(bm, "create_secrets_image", self.fake_image),
             mock.patch.object(doctor, "open_bundle", self.fake_open),
             mock.patch.object(doctor, "check_version", lambda r: None),
+            mock.patch.object(doctor, "check_signing", lambda r, online: None),
             mock.patch.object(bm, "generate_inventory", self.fake_inventory),
             # this Mac's own free space must not decide the result
             mock.patch("shutil.disk_usage", return_value=shutil._ntuple_diskusage(500 * GB, 300 * GB, 200 * GB)),
