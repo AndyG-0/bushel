@@ -1996,9 +1996,11 @@ class MacSuiteTUI:
                 passphrase = getpass.getpass("Secrets passphrase (blank = skip secrets): ") or None
             overwrite = (not dry) and self._ask_yes("Overwrite without keeping *.bushel-pre-restore copies?", False)
             res = rm.restore(cfg, source, machine_id=machine, categories=cats, dry_run=dry, passphrase=passphrase,
-                             skip_secrets=not passphrase, install_software=install, overwrite=overwrite,
-                             progress=self._progress)
+                             skip_secrets=not dry and not passphrase, install_software=install, overwrite=overwrite,
+                             progress=self._progress,
+                             ask_passphrase=lambda: getpass.getpass("Passphrase of this backup (blank = skip secrets): ") or None)
             rm.print_human(res)
+            rm.offer_scripts(res, lambda q: self._ask_yes(q, False))
             return f"Restore{' plan' if dry else ''} finished: {'OK' if res.get('success') else 'with problems'}."
         return self._backup_session("♻️  Restore onto this Mac", go)
 

@@ -3,7 +3,8 @@
 What a restore can't do itself, as scripts the user runs (used by restore_manager).
 
 * ``match_apps``       – which manually installed apps Homebrew has as a cask.
-* ``software_script``  – installs those, plus Node (nvm) and SDKMAN versions.
+* ``software_script``  – installs those, casks that ask for a password, plus Node (nvm) and SDKMAN versions.
+* ``settings_script``  – screen timeouts, default browser and Terminal font.
 * ``jobs_script``      – loads LaunchAgents and the crontab, asking before each one.
 
 The whole cask catalogue is downloaded and searched here, so app names never leave this Mac.
@@ -20,6 +21,7 @@ import backup_manager as bm
 
 CATALOG_URL = "https://formulae.brew.sh/api/cask.json"
 SOFTWARE_SCRIPT = "restore-software.sh"
+SETTINGS_SCRIPT = "restore-macos-settings.sh"
 JOBS_SCRIPT = "restore-background-jobs.sh"
 _IDENTIFIER = re.compile(r"\b(?:com|org|net|io|dev|app|co|us|de)\.[\w-]+\.[\w-]+")
 
@@ -117,12 +119,57 @@ def match_apps(apps, catalog):
 
 
 # --------------------------------------------------------------------------
+# Casks that ask for a password
+# --------------------------------------------------------------------------
+def brewfile_casks(text):
+    return re.findall(r"""^\s*cask\s*\(?\s*["']([^"']+)["']""", text, re.M)
+
+
+def _short(cask):
+    return cask.rsplit("/", 1)[-1]  # "user/tap/app" is listed as "app"
+
+
+def missing_casks(casks):
+    """Those that aren't installed, or None when brew can't tell."""
+    rc, out, _ = bm._run(["brew", "list", "--cask", "-1"], timeout=120)
+    if rc != 0:
+        return None
+    have = set(out.split())
+    return [c for c in casks if _short(c) not in have]
+
+
+def _needs_password(cask):
+    for art in cask.get("artifacts") or []:
+        if not isinstance(art, dict):
+            continue
+        if "pkg" in art or "installer" in art:
+            return True
+        if "artifact" in art and re.search(r'"/(Library|usr|etc|opt)/', json.dumps(art)):
+            return True
+    return False
+
+
+def casks_needing_password(casks):
+    """Casks with a macOS installer package. Homebrew runs those with sudo, which needs someone at a terminal."""
+    if not casks:
+        return []
+    rc, out, _ = bm._run(["brew", "info", "--cask", "--json=v2", *casks], timeout=300)
+    try:
+        info = json.loads(out)["casks"] if rc == 0 else []
+        ask = {c["token"] for c in info if _needs_password(c)}
+    except (ValueError, KeyError, TypeError):
+        return []  # what then fails to install is found afterwards
+    return [c for c in casks if _short(c) in ask]
+
+
+# --------------------------------------------------------------------------
 # Scripts
 # --------------------------------------------------------------------------
 _SOFTWARE_HEAD = r'''#!/usr/bin/env bash
 # Made by `bushel restore`. Installs what the old Mac had and this one doesn't.
 # Safe to run again: what is already installed is skipped, and one failure doesn't stop the rest.
 # Homebrew installs the current version of an app, not the one the old Mac had.
+# Some apps have a macOS installer: type your Mac login password when asked. Nothing shows as you type.
 # To leave something out, delete its line at the end of this file.
 
 failed=()
@@ -138,6 +185,15 @@ app() { # cask, app name
   fi
   printf '\n📦 %s\n' "$2"
   brew install --cask "$1" || failed+=("$2 (brew install --cask $1)")
+}
+
+cask() { # cask from the Brewfile
+  if brew list --cask "$1" >/dev/null 2>&1; then
+    printf '✓ %s is already installed\n' "$1"
+    return
+  fi
+  printf '\n📦 %s\n' "$1"
+  brew install --cask "$1" || failed+=("$1 (brew install --cask $1)")
 }
 
 node() { # version
@@ -219,6 +275,87 @@ restore_crontab() { # file
 }
 '''
 
+_SETTINGS_HEAD = r'''#!/usr/bin/env bash
+# Made by `bushel restore`. Sets what macOS only changes with your password or your approval.
+# Safe to run again. To leave something out, delete its line at the end of this file.
+
+failed=()
+
+power() { # -b battery or -c power adapter, setting, value
+  printf '🔋 pmset %s %s %s\n' "$1" "$2" "$3"
+  sudo pmset "$1" "$2" "$3" || failed+=("$2 (sudo pmset $1 $2 $3)")
+}
+
+# Here-documents stay outside $(...): the bash 3.2 of macOS misreads them there
+default_app_js() {
+  cat <<'JS'
+ObjC.import('AppKit');
+function run(argv) {
+  const ws = $.NSWorkspace.sharedWorkspace;
+  const sample = $.NSURL.URLWithString(argv[0] === 'mailto' ? 'mailto:a@example.com' : 'https://example.com');
+  const isSet = () => {
+    const url = ws.URLForApplicationToOpenURL(sample);
+    if (url.isNil()) return false;
+    const id = $.NSBundle.bundleWithURL(url).bundleIdentifier;
+    return !id.isNil() && id.js.toLowerCase() === argv[1].toLowerCase();
+  };
+  if (isSet()) return 'ok';
+  const app = ws.URLForApplicationWithBundleIdentifier(argv[1]);
+  if (app.isNil()) return 'missing';
+  const scheme = argv[0] === 'https' ? 'http' : argv[0]; // macOS changes http and https together
+  ws.setDefaultApplicationAtURLToOpenURLsWithSchemeCompletionHandler(app, scheme, $());
+  for (let i = 0; i < 120 && !isSet(); i++) {
+    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.5));
+  }
+  return isSet() ? 'ok' : 'unchanged';
+}
+JS
+}
+
+default_app() { # https or mailto, bundle id
+  local answer
+  printf '\n🌐 Default app for %s: %s. If macOS asks, choose to use it.\n' "$1" "$2"
+  answer="$(default_app_js | osascript -l JavaScript - "$1" "$2")"
+  case "$answer" in
+    ok) printf '   ✓ set\n' ;;
+    missing) failed+=("Default app for $1: $2 is not installed yet. Install it, then run this again") ;;
+    *)
+      if [ "$1" = mailto ]; then failed+=("Default mail app: set it in Mail > Settings > General")
+      else failed+=("Default browser: set it in System Settings > Desktop & Dock > Default web browser"); fi
+      ;;
+  esac
+}
+
+terminal_font_applescript() {
+  cat <<'AS'
+on run argv
+  tell application "Terminal"
+    set now to font name of default settings
+    if now does not contain "NF" and now does not contain "Nerd" then
+      set font name of default settings to item 1 of argv
+      set font name of startup settings to item 1 of argv
+    end if
+    return font name of default settings
+  end tell
+end run
+AS
+}
+
+terminal_font() { # font
+  local now
+  printf '\n🔤 Terminal font: %s\n' "$1"
+  if [ ! -e "$HOME/Library/Fonts/MesloLGS NF Regular.ttf" ]; then
+    failed+=("Terminal font: MesloLGS NF is not installed. Run bushel setup, then this again")
+    return
+  fi
+  now="$(terminal_font_applescript | osascript - "$1")"
+  case "$now" in
+    *NF* | *Nerd*) printf '   ✓ %s\n' "$now" ;;
+    *) failed+=("Terminal font: choose MesloLGS NF in Terminal > Settings > Profiles > Font") ;;
+  esac
+}
+'''
+
 _TAIL = r'''
 if [ "${#failed[@]}" -gt 0 ]; then
   printf '\n⚠️  These did not work:\n'
@@ -235,12 +372,22 @@ def _calls(rows):
                    for fn, *args in rows)
 
 
-def software_script(brew_apps, node, sdkman):
+def software_script(brew_apps, node, sdkman, casks=()):
     """The script's text, or None when there is nothing to install."""
-    rows = [("app", a["cask"], a["name"]) for a in brew_apps]
+    rows = [("cask", c) for c in casks]
+    rows += [("app", a["cask"], a["name"]) for a in brew_apps]
     rows += [("node", v) for v in node]
     rows += [("sdkman", *v.split()) for v in sdkman if len(v.split()) == 2]
     return f"{_SOFTWARE_HEAD}\n{_calls(rows)}{_TAIL}" if rows else None
+
+
+def settings_script(power, default_apps, terminal_font=None):
+    """power: [(source flag, key, value)]; default_apps: {scheme: bundle id}."""
+    rows = [("power", *p) for p in power]
+    rows += [("default_app", scheme, app) for scheme, app in sorted(default_apps.items())]
+    if terminal_font:
+        rows.append(("terminal_font", terminal_font))
+    return f"{_SETTINGS_HEAD}\n{_calls(rows)}{_TAIL}" if rows else None
 
 
 def agent_info(path):

@@ -750,13 +750,16 @@ def cmd_restore(args):
         _h("emit")(args, r, human=rm.print_paths_human)
         return _h("EXIT_OK") if r["success"] else _h("EXIT_FAILURE")
 
-    passphrase = None
+    passphrase, ask_again = None, None
     wants_secrets = (cats is None or "secrets" in cats) and not args.dry_run and not args.no_secrets
     if wants_secrets:
         if args.passphrase_stdin:
             passphrase = sys.stdin.readline().rstrip("\n")
         else:
             passphrase = bm.get_passphrase(cfg["secrets"]["keychain_service"])
+            if sys.stdin.isatty():
+                def ask_again():
+                    return getpass.getpass("Passphrase of this backup (Enter to skip secrets): ") or None
             if not passphrase and sys.stdin.isatty():
                 passphrase = getpass.getpass("Secrets bundle passphrase (Enter to skip secrets): ") or None
     try:
@@ -770,10 +773,16 @@ def cmd_restore(args):
             install_software=not args.no_install,
             overwrite=args.overwrite,
             progress=_progress(args),
+            ask_passphrase=ask_again,
         )
     except (bc.ConfigError, rm.RestoreError) as e:
         raise _h("CLIError")(str(e), _h("EXIT_FAILURE"))
     _h("emit")(args, r, human=rm.print_human)
+    if _h("output_mode")(args) == "human" and not _h("is_quiet")(args) and sys.stdin.isatty() and sys.stdout.isatty():
+        try:
+            rm.offer_scripts(r, lambda q: input(f"{q} [y/N] ").strip().lower().startswith("y"))
+        except (KeyboardInterrupt, EOFError):
+            print("\nThe scripts are listed above; run them any time.")
     return _h("EXIT_OK") if r["success"] else _h("EXIT_FAILURE")
 
 

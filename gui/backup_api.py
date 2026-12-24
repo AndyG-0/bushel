@@ -431,7 +431,7 @@ def handle_post(path, body):
         label = f"Restore{' plan (dry-run)' if dry else ''}"
         jid = start_job("restore", label, lambda p: rm.restore(
             cfg, source, machine_id=body.get("machine") or None, categories=cats, dry_run=dry,
-            passphrase=passphrase, skip_secrets=bool(body.get("skip_secrets")) or not passphrase,
+            passphrase=passphrase, skip_secrets=bool(body.get("skip_secrets")) or (not dry and not passphrase),
             install_software=bool(body.get("install_software", True)), overwrite=bool(body.get("overwrite")),
             progress=p), rm.print_human)
         return {"ok": True, "job_id": jid, "label": label}

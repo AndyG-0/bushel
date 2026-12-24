@@ -738,6 +738,12 @@ def generate_inventory(out_dir):
     with open(os.path.join(out_dir, "applications.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
     produced.append("applications.json")
+    import macos_settings
+    try:
+        if macos_settings.capture(os.path.join(out_dir, macos_settings.FILENAME)):
+            produced.append(macos_settings.FILENAME)
+    except (OSError, TypeError, ValueError, OverflowError) as e:
+        fail(macos_settings.FILENAME, ["defaults", "export"], 1, str(e))
     la_src = os.path.expanduser("~/Library/LaunchAgents")
     la_dst = os.path.join(out_dir, "LaunchAgents")
     for p in sorted(glob.glob(os.path.join(la_src, "*.plist"))):
@@ -852,6 +858,26 @@ def photos_notes(entries, walker):
                      "Optimize Mac Storage, other originals are only in iCloud and are not in this backup. "
                      "Quit Photos during a backup so the copy is consistent.")
     return notes
+
+
+def _secret_entries(walker, item):
+    """Files of one secrets path. Links to files are followed: keys are often kept in a dotfiles folder, and
+    the bundle has no links, so they would be lost."""
+    base = os.path.realpath(item) if os.path.islink(item) and os.path.isdir(item) else item
+    for e in walker.walk(base, dest_prefix=home_rel(item)):
+        if e.link:
+            try:
+                st = os.stat(e.src)
+            except FileNotFoundError:
+                continue  # a dead link
+            except OSError as err:
+                note_problem(walker.problems, e.src, e.rel, err)
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            e = Entry(e.src, e.rel, st.st_size, st.st_mtime, st.st_mode)
+        if e.is_file:
+            yield e
 
 
 def build_plan(cfg, categories, staging_dir, skip_abs=(), progress=None, excludes_path=None):
@@ -971,12 +997,11 @@ def build_plan(cfg, categories, staging_dir, skip_abs=(), progress=None, exclude
         for item in expand_items(list(cfg["secrets"].get("paths") or []) + [
                 x for x in bc.BUILTIN_SECRET_PATHS if x not in (cfg["secrets"].get("paths") or [])],
                 sec_walker.problems):
-            for e in sec_walker.walk(item):
-                if e.is_file:
-                    sec[e.src] = e
+            for e in _secret_entries(sec_walker, item):
+                sec[e.rel] = e  # not by source: a linked ~/.ssh and its real folder are both wanted
         for w in (walker, plain_walker, home_walker):
             if w:
-                sec.update(w.secrets)
+                sec.update((e.rel, e) for e in w.secrets.values())
         entries = sorted(sec.values(), key=lambda e: e.rel)
         finish("secrets", entries, problems=sec_walker.problems + ws_problems + home_problems)
 
@@ -1501,6 +1526,35 @@ def create_secrets_image(entries, passphrase, out_path):
                 "skipped": skipped}
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def open_secrets_image(bundle, passphrase):
+    """Mount a bundle read-only from a local copy, so a dropped network share can't cut it off.
+    Yields the folder; raises BackupError with the reason when it can't be opened."""
+    work = tempfile.mkdtemp(prefix="bushel-secrets-")
+    os.chmod(work, 0o700)
+    mp = os.path.join(work, "mnt")
+    attached = False
+    try:
+        local = os.path.join(work, "bundle.dmg")
+        try:
+            shutil.copyfile(bundle, local)
+        except OSError as e:
+            raise BackupError(f"it could not be read ({e.strerror or e})") from e
+        os.mkdir(mp, 0o700)
+        rc, _, err = _run(["hdiutil", "attach", "-stdinpass", "-nobrowse", "-readonly", "-mountpoint", mp, local],
+                          timeout=300, input_bytes=passphrase.encode("utf-8"))
+        if rc != 0:
+            err = err.decode("utf-8", "replace") if isinstance(err, bytes) else err
+            raise BackupError(f"it does not open with this passphrase ({err.strip()[:200] or f'exit code {rc}'})")
+        attached = True
+        yield mp
+    finally:
+        if attached and _run(["hdiutil", "detach", "-quiet", mp], timeout=120)[0] != 0:
+            _run(["hdiutil", "detach", "-force", "-quiet", mp], timeout=120)
+        if not os.path.ismount(mp):
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def list_secret_bundles(secrets_dir):

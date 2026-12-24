@@ -9,11 +9,14 @@ folder destination. No Keychain, launchctl, hdiutil or network is touched
 (except the optional DMG test, which only uses a temp folder).
 """
 
+import contextlib
+import io
 import json
 import os
 import plistlib
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -177,6 +180,29 @@ class TestSelectionAndMirror(Sandbox):
         self.assertIn("workspaces/app/.env", sec)
         self.assertIn(".ssh/id_ed25519", sec)
         self.assertEqual({e.rel for e in plan["categories"]["dotfiles"]["entries"]}, {".zshrc"})
+
+    def test_linked_keys_and_vpn_profiles_are_in_the_bundle(self):
+        h = self.home
+        write(f"{h}/dots/ssh/id_ed25519", "PRIVATE", 0o600)
+        write(f"{h}/dots/ssh/id_ed25519.pub", "PUBLIC")
+        os.makedirs(f"{h}/.ssh")
+        for n in ("id_ed25519", "id_ed25519.pub", "gone"):
+            os.symlink(f"{h}/dots/ssh/{n}", f"{h}/.ssh/{n}")
+        ovpn = "Library/Application Support/OpenVPN Connect"
+        write(f"{h}/{ovpn}/profiles/1.ovpn", "<key>")
+        write(f"{h}/{ovpn}/config.json", "{}")
+        want = {".ssh/id_ed25519", ".ssh/id_ed25519.pub", f"{ovpn}/profiles/1.ovpn", f"{ovpn}/config.json"}
+
+        def bundled():
+            entries = self._plan(self.config(), ["secrets"])["categories"]["secrets"]["entries"]
+            for e in entries:
+                self.assertEqual(stat.S_IFMT(e.mode), stat.S_IFREG)
+            return {e.rel for e in entries}
+
+        self.assertLessEqual(want, bundled())
+        shutil.rmtree(f"{h}/.ssh")
+        os.symlink(f"{h}/dots/ssh", f"{h}/.ssh")  # the whole folder is a link
+        self.assertLessEqual(want, bundled())
 
     def test_secrets_in_gitignored_folders(self):
         self.make_tree()
@@ -346,6 +372,49 @@ class TestRestore(Sandbox):
             self.assertEqual(os.readlink(f"{new_home}/workspaces/notes/link.md"), "todo.md")
             again = rm.restore(cfg, src, categories=["dotfiles", "workspaces"], install_software=False)
             self.assertEqual(again["steps"]["workspaces"]["created"], 0)  # idempotent
+
+    def secrets_backup(self):
+        """A backup whose bundle is a plain folder: hdiutil is only on macOS."""
+        cfg = self.config()
+        write(f"{self.dest}/testmac/manifest.json", "{}")
+        write(f"{self.dest}/testmac/secrets/secrets-20260101-000000.dmg", "x")
+        write(f"{self.tmp}/mnt/home/.ssh/id_ed25519", "PRIVATE")
+        write(f"{self.tmp}/mnt/home/.ssh/id_ed25519.pub", "PUBLIC")
+        write(f"{self.tmp}/mnt/secrets-index.json", json.dumps({"files": [
+            {"path": ".ssh/id_ed25519", "mode": "0o600"}, {"path": ".ssh/id_ed25519.pub", "mode": "0o644"}]}))
+
+        @contextlib.contextmanager
+        def fake_open(bundle, passphrase):
+            if passphrase != "right":
+                raise bm.BackupError("Authentication error")
+            yield f"{self.tmp}/mnt"
+
+        p = mock.patch.object(bm, "open_secrets_image", fake_open)
+        p.start()
+        self.addCleanup(p.stop)
+        return cfg, rm.resolve_source(cfg, self.dest)
+
+    def test_a_wrong_passphrase_is_asked_again(self):
+        cfg, src = self.secrets_backup()
+        r = rm.restore(cfg, src, passphrase="old one", ask_passphrase=lambda: "right")
+        self.assertEqual((r["success"], r["warnings"]), (True, []))
+        self.assertEqual(read(f"{self.home}/.ssh/id_ed25519.pub"), "PUBLIC")
+        self.assertEqual(os.stat(f"{self.home}/.ssh/id_ed25519").st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(f"{self.home}/.ssh").st_mode & 0o777, 0o700)
+
+    def test_secrets_that_were_not_restored_are_not_shown_as_done(self):
+        cfg, src = self.secrets_backup()
+        for kw in ({"skip_secrets": True}, {"passphrase": "wrong"}):
+            r = rm.restore(cfg, src, **kw)
+            self.assertIn("NOT restored", r["warnings"][0])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rm.print_human(r)
+            self.assertNotIn("✅ secrets", out.getvalue())
+            self.assertIn(f"--from {self.dest} --category secrets", out.getvalue())
+        self.assertFalse(rm.restore(cfg, src, dry_run=True)["warnings"])
+        shutil.rmtree(f"{self.dest}/testmac/secrets")
+        self.assertIn("no encrypted secrets bundle", rm.restore(cfg, src)["warnings"][0])
 
     def test_empty_folders_survive_restore(self):
         os.makedirs(f"{self.home}/workspaces/repo/.git/refs/tags")
