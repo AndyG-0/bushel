@@ -8,3 +8,27 @@
   when:
     - not (dry_run | default(false))
     - (optional_packages_enabled | default([]) | length) > 0
+
+# The install step above doesn't stop at a failure, and casks with a macOS installer need sudo at a terminal
+- name: "Check which optional casks are installed"
+  ansible.builtin.command: "brew list --cask -1"
+  register: optional_casks_installed
+  changed_when: false
+  failed_when: false
+  when:
+    - not (dry_run | default(false))
+    - (optional_packages_enabled | default([]) | length) > 0
+
+- name: "Report optional casks that did not install"
+  ansible.builtin.debug:
+    msg: >-
+      Not installed: {{ optional_casks_missing | join(', ') }}. Some need your Mac password.
+      Run this in Terminal: brew install --cask {{ optional_casks_missing | join(' ') }}
+  vars:
+    optional_casks_missing: >-
+      {{ optional_packages_enabled | default([])
+         | reject('in', optional_casks_installed.stdout_lines | default([])) | list }}
+  when:
+    - not (dry_run | default(false))
+    - optional_casks_installed.rc | default(1) == 0
+    - optional_casks_missing | length > 0

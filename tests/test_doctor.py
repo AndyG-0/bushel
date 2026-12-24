@@ -251,7 +251,7 @@ class TestRealBundle(unittest.TestCase):
             self.assertEqual(([i["path"] for i in listed], missing), ([".ssh/key"], []))
             with self.assertRaises(bm.BackupError):
                 doctor.open_bundle(img, "wrong passphrase!")
-            self.assertNotIn("bushel-doctor", subprocess.run(["hdiutil", "info"], capture_output=True, text=True).stdout)
+            self.assertNotIn("bushel-secrets-", subprocess.run(["hdiutil", "info"], capture_output=True, text=True).stdout)
 
 
 if __name__ == "__main__":

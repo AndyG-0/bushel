@@ -106,6 +106,8 @@ BUILTIN_APP_CONFIGS = [
     "Library/Application Support/bruno/preferences.json",
     "Library/Application Support/bruno/default-workspace",
     "Library/Application Support/copyq",
+    "Library/Application Support/Mullvad VPN/gui_settings.json",
+    "Library/Fonts/MesloLGS NF*.ttf",  # Terminal profiles name this font; not from a Homebrew cask
 ]
 BUILTIN_SECRET_PATHS = [
     "Library/Application Support/Claude/claude_desktop_config.json",  # MCP servers' tokens
@@ -114,6 +116,11 @@ BUILTIN_SECRET_PATHS = [
     "Library/Application Support/bruno/cookies.json",
     ".m2/settings.xml",
     ".m2/settings-security.xml",
+    # VPN profiles contain private keys
+    "Library/Application Support/OpenVPN Connect/profiles",
+    "Library/Application Support/OpenVPN Connect/*.json",
+    "Library/Application Support/Tunnelblick/Configurations",
+    "Library/Application Support/Viscosity/OpenVPN",
 ]
 
 # Well-known, re-creatable dependency / build / cache folders. Gitignore syntax;

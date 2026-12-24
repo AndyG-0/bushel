@@ -269,34 +269,14 @@ def check_manifest(r, name, man, root):
 
 
 def open_bundle(bundle, passphrase):
-    """Open a bundle read-only from a local copy. Returns the problems found; raises if it can't be opened."""
-    work = tempfile.mkdtemp(prefix="bushel-doctor-")
-    os.chmod(work, 0o700)
-    mp = os.path.join(work, "mnt")
-    attached = False
-    try:
-        local = os.path.join(work, "bundle.dmg")
-        shutil.copyfile(bundle, local)
-        os.mkdir(mp, 0o700)
-        p = subprocess.run(["hdiutil", "attach", "-stdinpass", "-nobrowse", "-readonly", "-mountpoint", mp, local],
-                           input=passphrase.encode("utf-8"), capture_output=True, timeout=300)
-        if p.returncode != 0:
-            raise bm.BackupError("it does not open with the passphrase in the Keychain")
-        attached = True
+    """(files listed, files missing) of a bundle; raises BackupError if it can't be opened."""
+    with bm.open_secrets_image(bundle, passphrase) as mp:
         try:
             with open(os.path.join(mp, "secrets-index.json"), encoding="utf-8") as f:
                 listed = json.load(f).get("files", [])
         except (OSError, ValueError) as e:
             raise bm.BackupError("it has no readable index") from e
-        missing = [i["path"] for i in listed if not os.path.isfile(os.path.join(mp, "home", i["path"]))]
-        return listed, missing
-    finally:
-        if attached:
-            d = subprocess.run(["hdiutil", "detach", "-quiet", mp], capture_output=True, timeout=120)
-            if d.returncode != 0:
-                subprocess.run(["hdiutil", "detach", "-force", "-quiet", mp], capture_output=True, timeout=120)
-        if not os.path.ismount(mp):
-            shutil.rmtree(work, ignore_errors=True)
+        return listed, [i["path"] for i in listed if not os.path.isfile(os.path.join(mp, "home", i["path"]))]
 
 
 def check_secrets(r, cfg, name, root):

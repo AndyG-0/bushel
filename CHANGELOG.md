@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0 - Unreleased
+- macOS settings are backed up with the inventory and restored: Dock, Finder, appearance, keyboard, trackpad, screenshots, screen saver delay, and Terminal profiles with their font. The values this Mac had are kept in Bushel's state folder. Screen and sleep timeouts and the default browser and mail app go into a new script, because macOS wants your password or approval for them. **Run a backup with this version first: older backups don't contain any of this.**
+- VPN profiles (OpenVPN Connect, Tunnelblick, Viscosity) are backed up in the encrypted bundle, and the Mullvad app's preferences with the app settings.
+- Casks with a macOS installer, such as Mullvad VPN and OpenVPN Connect, are no longer lost when Homebrew can't ask for your password. They, and any other cask that didn't install, go into the software script. `bushel setup` names the optional casks that didn't install.
+- At a terminal, restore offers to run its scripts when it is done.
+- Secrets are restored first. A wrong passphrase, such as a different one in this Mac's Keychain, is asked for again. Skipped or unopened secrets are reported at the top instead of with a ✅, and the SSH files that came back are listed.
+- SSH keys and other secrets that are links, for example into a dotfiles folder, are now in the encrypted bundle. They used to be left out without a word.
+- Restoring an older backup with a Powerlevel10k prompt offers to set Terminal's font to MesloLGS NF. The font files are backed up too.
+
 ## 1.2.1 - 2026-12-23
 - Backup finds a NAS share that is already mounted under another name, such as its Bonjour name when the destination uses its IP address. It used to stop with "could not find its mount point".
 - A share that was already mounted is never unmounted after a backup, and Time Machine's own mount of a share is not used.

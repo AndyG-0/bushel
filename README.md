@@ -187,10 +187,10 @@ Bushel backs up **what can't be reinstalled** and records **what can**, so a new
 
 | Category | What's saved | How it comes back |
 |---|---|---|
-| `inventory` | Brewfile (brews, casks, Mac App Store, VS Code), pipx/uv/npm globals, LaunchAgents, crontab, Bushel's own backup settings, a **manual apps** report | Reinstalled (`brew bundle`, `code --install-extension`, …) |
+| `inventory` | Brewfile (brews, casks, Mac App Store, VS Code), pipx/uv/npm globals, LaunchAgents, crontab, **macOS settings** (Dock, Finder, keyboard, screen timeouts, default browser, Terminal profiles), Bushel's own backup settings, a **manual apps** report | Reinstalled (`brew bundle`, `code --install-extension`, …) |
 | `dotfiles` | Shell, git, vim and similar configs | Copied back |
 | `app_configs` | App settings only (VS Code user settings, terminal, CLI tools, preference domains), never caches | Copied back / `defaults import` |
-| `secrets` | SSH & GPG keys, cloud credentials, `.env` files, in an **AES-256 encrypted disk image** | Unlocked with your passphrase; permissions restored |
+| `secrets` | SSH & GPG keys, cloud credentials, VPN profiles, `.env` files, in an **AES-256 encrypted disk image** | Unlocked with your passphrase; permissions restored |
 | `user_data` | Pictures, Music, Movies (Desktop/Documents skipped when iCloud syncs them) | Copied back |
 | `workspaces` | Your code, **without** dependency/build folders | Copied back; reinstall dependencies as usual |
 | `shell_history` | Shell history files | Copied back |
@@ -273,7 +273,7 @@ On the **new** Mac:
    - Software is reinstalled from the inventory.
    - Existing files that differ are kept as `*.bushel-pre-restore*`.
    - Secrets are unlocked with your passphrase.
-4. Work through the printed post-restore checklist: a script that installs the manually installed apps Homebrew has, a separate one for LaunchAgents and the crontab, the apps left to reinstall by hand, sign-ins and `ssh-add`. Then run `bushel backup setup` (or TUI [7] → [U], or the GUI wizard) to start backing up the new Mac.
+4. Work through the printed post-restore checklist: a script that installs the manually installed apps Homebrew has, one for screen timeouts and default apps, one for LaunchAgents and the crontab, the apps left to reinstall by hand, sign-ins and `ssh-add`. Then run `bushel backup setup` (or TUI [7] → [U], or the GUI wizard) to start backing up the new Mac.
 
 ---
 

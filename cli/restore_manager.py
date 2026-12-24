@@ -2,8 +2,9 @@
 """
 Restore a Bushel backup onto this Mac (shared by the CLI, TUI and GUI).
 
-Order: inventory (reinstall software) → dotfiles → app configs → shell history
-→ secrets (decrypt bundle) → workspaces → personal folders → checklist.
+Order: secrets (decrypt bundle) → inventory (reinstall software, macOS settings) → dotfiles → app configs
+→ shell history → workspaces → personal folders → checklist. Secrets come first, so a wrong passphrase
+shows at once and an interrupted software install doesn't leave the Mac without its keys.
 
 Safety:
 * Idempotent: identical files are skipped, so it can be re-run any time.
@@ -16,22 +17,24 @@ import filecmp
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 
 import backup_config as bc
 import backup_manager as bm
+import macos_settings as ms
 import restore_scripts as rs
 from state_manager import get_default_state_dir
 
 PRE_RESTORE_SUFFIX = ".bushel-pre-restore"
 FILE_CATEGORIES = ("dotfiles", "app_configs", "shell_history", "workspaces", "user_data", "home")
-ORDER = ("inventory", "dotfiles", "app_configs", "shell_history", "secrets", "workspaces", "user_data", "home")
+ORDER = ("secrets", "inventory", "dotfiles", "app_configs", "shell_history", "workspaces", "user_data", "home")
+SECRETS_MISSING = "Secrets were NOT restored: SSH keys, credentials, VPN profiles and .env files are missing."
 PRIVATE_DIRS = (".ssh", ".gnupg", ".aws", ".kube", ".docker")
 
 
@@ -468,10 +471,10 @@ def print_paths_human(r):
 # --------------------------------------------------------------------------
 # Steps
 # --------------------------------------------------------------------------
-def _stream(cmd, timeout=None):
+def _stream(cmd, timeout=None, env=None):
     """Run a long installer command with its output on stderr (stdout stays clean for --json)."""
     try:
-        return subprocess.run(cmd, stdout=sys.stderr, stderr=sys.stderr, timeout=timeout).returncode
+        return subprocess.run(cmd, stdout=sys.stderr, stderr=sys.stderr, timeout=timeout, env=env).returncode
     except FileNotFoundError:
         return 127
     except subprocess.TimeoutExpired:
@@ -566,8 +569,64 @@ def _install_each(kind, wanted, command, tool, go, stats, say, timeout=900):
         stats["notes"].append(f"{kind}: could not install {', '.join(failed)}")
 
 
+def _install_brewfile(brewfile, dry_run, stats, say):
+    """brew bundle, except the casks that need a password. Returns the casks left for the software script."""
+    casks = rs.brewfile_casks(_read(brewfile))
+    missing = rs.missing_casks(casks) if casks else []
+    ask = rs.casks_needing_password(missing or [])
+    if dry_run:
+        return ask
+    say("📦 Installing software from the Brewfile (brew bundle)… this can take a while.")
+    # sudo can't ask in the GUI, and its prompt is easily missed in brew bundle's output
+    skip = " ".join(filter(None, [os.environ.get("HOMEBREW_BUNDLE_CASK_SKIP"), *ask]))
+    brc = _stream(["brew", "bundle", "install", "--no-upgrade", "--file", brewfile],
+                  env=dict(os.environ, HOMEBREW_BUNDLE_CASK_SKIP=skip) if skip else None)
+    if brc == 0:
+        stats["installed"].append("Brewfile")
+    else:
+        _fail(stats, "brew bundle install reported errors (App Store items need you signed in to the App Store)")
+    left = rs.missing_casks(casks) if casks else []
+    return ask if left is None else left
+
+
+def restore_macos_settings(inv_dir, dry_run, stats, checklist):
+    """Write the recorded preferences. Returns the text of the script for the rest, or None."""
+    data = ms.load(os.path.join(inv_dir, ms.FILENAME))
+    stats["macos_settings"], stats["macos_script"] = [], []
+    if data is None:
+        stats["notes"].insert(0, "no macOS settings (Dock, screen timeouts, default browser) in this backup; Bushel "
+                                 "records them since 1.3.0")
+    elif not shutil.which("defaults") or not real_home():
+        stats["notes"].append("macOS settings: skipped (HOME is not the login home)")
+        return None
+    else:
+        r = ms.apply_defaults(data, dry_run, get_default_state_dir())
+        stats["macos_settings"] = r["changed"]
+        for label in r["failed"]:
+            _fail(stats, f"macOS settings: {label} could not be set")
+        if r["saved"]:
+            stats["notes"].append(f"macOS settings this Mac had before: {r['saved']}")
+        if ms.TERMINAL in r["domains"]:
+            checklist.append("Quit Terminal (⌘Q) and open it again, for its restored profile and font")
+        if r["changed"]:
+            checklist.append("Log out and in again, so all macOS settings apply")
+    power = ms.power_changes(data) if data else []
+    apps = {k: str(v) for k, v in ((data or {}).get("default_apps") or {}).items() if k in ms.SCHEMES}
+    font = None
+    if not ms.has_terminal_profiles(data):  # an older backup: at least give the prompt the font it needs
+        dot = os.path.join(os.path.dirname(inv_dir.rstrip(os.sep)), "dotfiles")
+        if os.path.isfile(os.path.join(dot, ".p10k.zsh")) or "powerlevel1" in _read(os.path.join(dot, ".zshrc")):
+            font = "MesloLGS-NF-Regular"
+    names = {"-b": "on battery", "-c": "on power adapter"}
+    stats["macos_script"] = ([f"{key} {value} {names[source]}" for source, key, value in power]
+                             + [f"default app for {scheme}: {app}" for scheme, app in sorted(apps.items())]
+                             + (["Terminal font: MesloLGS NF"] if font else []))
+    return rs.settings_script(power, apps, font)
+
+
 def _restore_inventory(inv_dir, dry_run, install_software, say, checklist):
     stats = _new_stats()
+    casks = []
     stats["installed"] = []
     brewfile = os.path.join(inv_dir, "Brewfile")
     if os.path.isfile(brewfile) and shutil.which("brew"):
@@ -575,13 +634,8 @@ def _restore_inventory(inv_dir, dry_run, install_software, say, checklist):
         missing = [ln.strip() for ln in out.splitlines() if "needs to be installed" in ln or "is not installed" in ln]
         stats["missing"] = missing
         stats["notes"].append("Brewfile satisfied" if rc == 0 else f"{len(missing) or 'some'} Brewfile item(s) missing")
-        if rc != 0 and install_software and not dry_run:
-            say("📦 Installing software from the Brewfile (brew bundle)… this can take a while.")
-            brc = _stream(["brew", "bundle", "install", "--no-upgrade", "--file", brewfile])
-            if brc == 0:
-                stats["installed"].append("Brewfile")
-            else:
-                _fail(stats, "brew bundle install reported errors (App Store items need you signed in to the App Store)")
+        if rc != 0 and install_software:
+            casks = _install_brewfile(brewfile, dry_run, stats, say)
     elif os.path.isfile(brewfile):
         _fail(stats, "Homebrew not installed: run `bushel setup` first")
 
@@ -631,6 +685,7 @@ def _restore_inventory(inv_dir, dry_run, install_software, say, checklist):
             stats["notes"].append(f"npm -g: {', '.join(deps)}")
 
     restore_settings(os.path.join(inv_dir, bm.SETTINGS_DIR), dry_run, stats, checklist)
+    settings_text = restore_macos_settings(inv_dir, dry_run, stats, checklist)
 
     agents = []
     la_dir = os.path.join(inv_dir, "LaunchAgents")
@@ -676,6 +731,8 @@ def _restore_inventory(inv_dir, dry_run, install_software, say, checklist):
             stats["notes"].append("Homebrew's app list could not be downloaded, so apps were not looked up; "
                                   "run the restore again when online")
     brew_apps, hand_apps = rs.match_apps(missing_apps, catalog)
+    brew_apps = [a for a in brew_apps if a["cask"] not in {c.rsplit("/", 1)[-1] for c in casks}]
+    stats["password_casks"] = casks
     stats["manual_apps"] = [a["name"] for a in missing_apps]
     stats["homebrew_searched"] = catalog is not None
     stats["homebrew_apps"], stats["reinstall_by_hand"] = brew_apps, hand_apps
@@ -684,8 +741,10 @@ def _restore_inventory(inv_dir, dry_run, install_software, say, checklist):
 
     stats["scripts"] = {}
     for kind, name, text, todo in (
-            ("software", rs.SOFTWARE_SCRIPT, rs.software_script(brew_apps, node, sdkman),
-             "Install the software listed above"),
+            ("software", rs.SOFTWARE_SCRIPT, rs.software_script(brew_apps, node, sdkman, casks),
+             "Install the software listed above (asks for your Mac password)"),
+            ("macos_settings", rs.SETTINGS_SCRIPT, settings_text,
+             "Set screen timeouts, default apps and the like, as listed above"),
             ("background_jobs", rs.JOBS_SCRIPT, rs.jobs_script(agents, crontab),
              "Turn on LaunchAgents and the crontab (asks before each one)")):
         if not text:
@@ -735,7 +794,15 @@ def _preferences_handler(dry_run):
     return handle
 
 
-def restore_secrets(secrets_dir, passphrase, dry_run, overwrite, say, checklist, cfg):
+def _later(source):
+    """The command that restores the secrets on their own."""
+    where = source.get("name")
+    if where in (None, "source"):  # not a configured destination
+        where = re.sub(r"^(smb://[^:@/]*):.*@", r"\1@", source.get("url") or source.get("path") or "")
+    return f"Restore the secrets (SSH keys, credentials): bushel restore --from {shlex.quote(where)} --category secrets"
+
+
+def restore_secrets(secrets_dir, passphrase, dry_run, overwrite, say, checklist, cfg, later, ask_passphrase=None):
     stats = _new_stats()
     bundles = bm.list_secret_bundles(secrets_dir)
     if not bundles:
@@ -749,40 +816,30 @@ def restore_secrets(secrets_dir, passphrase, dry_run, overwrite, say, checklist,
     if not passphrase:
         stats["skipped"] += 1
         stats["notes"].append("skipped: no passphrase given")
-        checklist.append("Restore secrets later: bushel restore --category secrets")
+        checklist.append(later)
         return stats
-    mp = tempfile.mkdtemp(prefix="bushel-restore-secrets-")
-    os.chmod(mp, 0o700)
-    say(f"🔐 Decrypting {bundles[-1]}…")
-    r = subprocess.run(["hdiutil", "attach", "-stdinpass", "-nobrowse", "-readonly", "-noverify", "-mountpoint", mp,
-                        bundle], input=passphrase.encode("utf-8"), capture_output=True, timeout=300)
-    if r.returncode != 0:
-        os.rmdir(mp)
-        raise RestoreError("Could not open the secrets bundle (wrong passphrase?)")
-    try:
+    listed = None
+    for attempt in range(3):
+        say(f"🔐 Decrypting {bundles[-1]}…")
         try:
-            index = json.loads(_read(os.path.join(mp, "secrets-index.json")))
-        except ValueError:
-            index = {"files": []}
-        for item in index.get("files", []):
-            rel = item["path"]
-            src = os.path.join(mp, "home", rel)
-            if not os.path.isfile(src):
-                continue
-            try:
-                mode = int(item.get("mode", "0o600"), 8)
-            except (TypeError, ValueError):
-                mode = 0o600
-            try:
-                place_file(src, target_for(rel), stat.S_IMODE(mode), False, overwrite, stats, private=True)
-            except OSError as e:
-                _fail(stats, f"{rel}: {e}")
-    finally:
-        subprocess.run(["hdiutil", "detach", "-quiet", mp], capture_output=True, timeout=120)
-        try:
-            os.rmdir(mp)
-        except OSError:
-            pass
+            with bm.open_secrets_image(bundle, passphrase) as mp:
+                listed = _place_secrets(mp, overwrite, stats)
+            break
+        except bm.BackupError as e:
+            say(f"⚠️  {bundles[-1]}: {e}")
+            again = ask_passphrase() if ask_passphrase and attempt < 2 else None
+            if not again:
+                checklist.append(later)
+                raise RestoreError(f"Could not open the secrets bundle: {e}. Nothing in it was restored, "
+                                   "SSH keys included") from e
+            passphrase = again
+    ssh = sorted(rel for rel in listed if rel.startswith(".ssh" + os.sep))
+    if ssh:
+        stats["notes"].append(f"~/.ssh: {', '.join(os.path.relpath(r, '.ssh') for r in ssh[:12])}"
+                              + (f" and {len(ssh) - 12} more" if len(ssh) > 12 else ""))
+    else:
+        older = f". Older bundles are in {secrets_dir}" if len(bundles) > 1 else ""
+        stats["notes"].append(f"this bundle has no files from ~/.ssh{older}")
     svc = cfg["secrets"]["keychain_service"]
     if real_home() and not bm.has_passphrase(svc):
         try:
@@ -792,20 +849,50 @@ def restore_secrets(secrets_dir, passphrase, dry_run, overwrite, say, checklist,
             pass
     if os.path.isdir(os.path.expanduser("~/.gnupg")):
         bm._run(["gpgconf", "--kill", "gpg-agent"], timeout=15)
-    if glob_ssh_keys():
-        checklist.append("Add SSH keys to the agent/Keychain: ssh-add --apple-use-keychain ~/.ssh/id_ed25519")
+    keys = glob_ssh_keys()
+    if keys:
+        checklist.append("Add SSH keys to the agent/Keychain: ssh-add --apple-use-keychain "
+                         + " ".join("~/.ssh/" + shlex.quote(k) for k in keys))
     return stats
+
+
+def _place_secrets(mp, overwrite, stats):
+    """Copy the files of a mounted bundle into place. Returns their home-relative paths."""
+    try:
+        files = json.loads(_read(os.path.join(mp, "secrets-index.json")))["files"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise RestoreError("The secrets bundle has no readable index; copy the files by hand "
+                           "(docs/RESTORE.md, The secrets bundle by hand)") from e
+    placed = []
+    for item in files:
+        rel = item["path"]
+        src = os.path.join(mp, "home", rel)
+        if not os.path.isfile(src):
+            _fail(stats, f"{rel}: missing from the bundle")
+            continue
+        try:
+            mode = int(item.get("mode", "0o600"), 8)
+        except (TypeError, ValueError):
+            mode = 0o600
+        try:
+            place_file(src, target_for(rel), stat.S_IMODE(mode), False, overwrite, stats, private=True)
+            placed.append(rel)
+        except OSError as e:
+            _fail(stats, f"{rel}: {e}")
+    return placed
 
 
 def glob_ssh_keys():
     d = os.path.expanduser("~/.ssh")
     if not os.path.isdir(d):
         return []
-    return [f for f in os.listdir(d) if f.startswith("id_") and not f.endswith(".pub")]
+    return sorted(f for f in os.listdir(d) if f.startswith("id_") and not f.endswith(".pub")
+                  and PRE_RESTORE_SUFFIX not in f)
 
 
 DEFAULT_CHECKLIST = [
     "Sign in: App Store, iCloud, and your apps (browsers, chat, VPN, Office/OneDrive, AI tools)",
+    "VPN: Mullvad needs your account number; OpenVPN passwords are not in the backup",
     "GitHub CLI: gh auth status (gh auth login if needed)",
     "Workspaces: git fetch --all in active repos and check `git status`",
     "When the restore is complete, turn on backups for this Mac: bushel backup setup",
@@ -813,11 +900,11 @@ DEFAULT_CHECKLIST = [
 
 
 def restore(cfg, source, machine_id=None, categories=None, dry_run=False, passphrase=None, skip_secrets=False,
-            install_software=True, overwrite=False, progress=None):
+            install_software=True, overwrite=False, progress=None, ask_passphrase=None):
     say = progress or (lambda m: None)
-    checklist = []
+    checklist, warnings = [], []
     result = {"started_at": bm.now_iso(), "dry_run": dry_run, "source": source.get("url") or source.get("path"),
-              "steps": {}, "success": True}
+              "steps": {}, "success": True, "warnings": warnings}
     with bm.MountedDestination(source, create=False) as md:
         mid, root = _pick_machine(md.base, machine_id, cfg)
         result["machine_id"] = mid
@@ -834,10 +921,15 @@ def restore(cfg, source, machine_id=None, categories=None, dry_run=False, passph
             bad = [c for c in categories if c not in bc.CATEGORY_IDS]
             if bad:
                 raise bc.ConfigError(f"Unknown category: {', '.join(bad)}")
+        if "secrets" not in available and not skip_secrets and (not categories or "secrets" in categories):
+            warnings.append("This backup has no encrypted secrets bundle, so SSH keys, credentials and .env files "
+                            "can't be restored from it.")
         if skip_secrets and "secrets" in cats:
             cats.remove("secrets")
-            result["steps"]["secrets"] = dict(_new_stats(), notes=["skipped"])
-            checklist.append("Restore secrets later: bushel restore --category secrets")
+            result["steps"]["secrets"] = dict(_new_stats(), notes=["skipped"], not_restored=True)
+            if not dry_run:
+                warnings.append(SECRETS_MISSING)
+            checklist.append(_later(source))
         result["categories"] = cats
         for cat in cats:
             say(f"→ Restoring {bc.CATEGORY_LABELS.get(cat, cat)}…")
@@ -846,11 +938,13 @@ def restore(cfg, source, machine_id=None, categories=None, dry_run=False, passph
                     st = restore_inventory(os.path.join(current, cat), dry_run, install_software, say, checklist)
                 elif cat == "secrets":
                     st = restore_secrets(os.path.join(root, "secrets"), passphrase, dry_run, overwrite, say,
-                                         checklist, cfg)
+                                         checklist, cfg, _later(source), ask_passphrase)
                 else:
                     st = restore_tree(os.path.join(current, cat), dry_run=dry_run, overwrite=overwrite, progress=say,
                                       handle_special=_preferences_handler(dry_run) if cat == "app_configs" else None)
             except RestoreError as e:
+                if cat == "secrets":
+                    warnings.append(SECRETS_MISSING)
                 st = dict(_new_stats(), errors=1, error_samples=[str(e)])
             result["steps"][cat] = st
             if st.get("errors"):
@@ -873,9 +967,13 @@ def _print_software(st, dry_run):
     """What the generated scripts cover, and what no script can reinstall."""
     lines = [f"{a['name']} → {a['cask']}" + (f"  ({a['description']})" if a["description"] else "")
              for a in st.get("homebrew_apps", [])]
+    lines = [f"{c} (from the Brewfile)" for c in st.get("password_casks", [])] + lines
     lines += [f"Node {v} (nvm)" for v in st.get("node_versions", [])]
     lines += [f"{v} (SDKMAN)" for v in st.get("sdkman_versions", [])]
-    for title, items in ((f"📦 {'Would go' if dry_run else 'Put'} into the software script:", lines),
+    for title, items in ((f"🖥  macOS settings {'to set' if dry_run else 'set'}:", st.get("macos_settings", [])),
+                         (f"📦 {'Would go' if dry_run else 'Put'} into the software script:", lines),
+                         ("🖥  macOS settings that need your password or approval, in a script of their own:",
+                          st.get("macos_script", [])),
                          ("⚙️  Background jobs, in a script of their own:", st.get("background_jobs", []))):
         if items:
             print("-" * 78)
@@ -897,8 +995,10 @@ def print_human(r):
     print("=" * 78)
     print(f"♻️  Restore {'plan (dry run) ' if r['dry_run'] else ''}from {r['source']} — machine '{r.get('machine_id')}'")
     print("=" * 78)
+    for w in r.get("warnings", []):
+        print(f"⚠️  {w}")
     for cat, st in r["steps"].items():
-        badge = "✅" if not st.get("errors") else "⚠️ "
+        badge = "⚠️ " if st.get("errors") else "⏭ " if st.get("not_restored") else "✅"
         print(f"{badge} {cat:<14} new {st.get('created', 0):>6}  replaced {st.get('replaced', 0):>5}  "
               f"unchanged {st.get('unchanged', 0):>6}  errors {st.get('errors', 0)}")
         for n in st.get("notes", [])[:8]:
@@ -913,3 +1013,16 @@ def print_human(r):
     for c in r.get("checklist", []):
         print(f"   ☐ {c}")
     print("=" * 78)
+
+
+def offer_scripts(r, ask_yes):
+    """At a terminal, run the scripts this restore wrote, each only after a yes."""
+    if r["dry_run"]:
+        return
+    scripts = r["steps"].get("inventory", {}).get("scripts", {})
+    for kind, what in (("software", "Install the remaining software now? It asks for your Mac password"),
+                       ("macos_settings", "Set the remaining macOS settings now?"),
+                       ("background_jobs", "Review the background jobs now? It asks before each one")):
+        path = scripts.get(kind)
+        if path and os.path.isfile(path) and ask_yes(what):
+            subprocess.run(["/bin/bash", path])

@@ -158,6 +158,24 @@ class TestSoftwareScript(ScriptSandbox):
         self.assertIsNone(rs.jobs_script([], None))
 
 
+class TestSettingsScript(ScriptSandbox):
+    def test_sets_power_browser_and_font(self):
+        self.fake("sudo", 'case "$*" in *womp*) exit 1 ;; esac')
+        self.fake("osascript", 'cat >/dev/null; case "$*" in *JavaScript*com.zz*) echo ok ;; '
+                               '*JavaScript*) echo missing ;; *) echo MesloLGS-NF-Regular ;; esac')
+        self.write(f"{self.home}/Library/Fonts/MesloLGS NF Regular.ttf", "x")
+        r, log = self.run_script(rs.settings_script([("-b", "displaysleep", "5"), ("-c", "womp", "1")],
+                                                    {"https": "com.zz.browser", "mailto": "com.none"}, "F"))
+        self.assertEqual(log, ["sudo|pmset|-b|displaysleep|5", "sudo|pmset|-c|womp|1",
+                               "osascript|-l|JavaScript|-|https|com.zz.browser",
+                               "osascript|-l|JavaScript|-|mailto|com.none", "osascript|-|F"])
+        failures = r.stdout.split("did not work")[1]
+        self.assertIn("womp", failures)
+        self.assertIn("com.none is not installed yet", failures)
+        self.assertNotIn("Terminal font", failures)
+        self.assertIsNone(rs.settings_script([], {}))
+
+
 class TestJobsScript(ScriptSandbox):
     def setUp(self):
         super().setUp()
@@ -240,9 +258,58 @@ class TestRestoreInventory(ScriptSandbox):
         self.assertIn("could not be downloaded", out)
         self.assertNotIn("no clear match", out)
 
+    def test_casks_that_need_a_password_go_to_the_script(self):
+        self.write(f"{self.inv}/Brewfile", 'tap "a/b"\ncask "a/b/zz-vpn"\ncask "zz-plain"\ncask \'zz-have\'\n')
+        info = {"casks": [{"token": "zz-vpn", "artifacts": [{"pkg": ["x.pkg"]}]},
+                          {"token": "zz-plain", "artifacts": [{"app": ["P.app"]}]}]}
+        installed = ["zz-have"]
+
+        def run(cmd, **kw):
+            if cmd[:3] == ["brew", "bundle", "check"]:
+                return 1, "", ""
+            if cmd[:2] == ["brew", "list"]:
+                return 0, "\n".join(installed), ""
+            if cmd[:2] == ["brew", "info"]:
+                self.assertEqual(cmd[4:], ["a/b/zz-vpn", "zz-plain"])
+                return 0, json.dumps(info), ""
+            return 1, "", ""
+
+        def stream(cmd, timeout=None, env=None):
+            self.assertEqual(env["HOMEBREW_BUNDLE_CASK_SKIP"], "a/b/zz-vpn")
+            installed.append("zz-plain")
+            return 0
+
+        with mock.patch.object(rm.bm, "_run", run), mock.patch.object(rm, "_stream", stream), \
+                mock.patch.object(rm.shutil, "which", lambda t: t if t == "brew" else None), \
+                mock.patch.object(rs, "cask_catalog", return_value=None):
+            dry = rm.restore_inventory(self.inv, True, True, lambda m: None, [])
+            st = rm.restore_inventory(self.inv, False, True, lambda m: None, [])
+        self.assertEqual((dry["password_casks"], st["password_casks"]), (["a/b/zz-vpn"], ["a/b/zz-vpn"]))
+        self.assertEqual(st["errors"], 0)
+        self.assertIn("\ncask a/b/zz-vpn\n", self.read(st["scripts"]["software"]))
+
+    def test_older_backup_still_gets_the_prompt_font(self):
+        self.assertNotIn("macos_settings", self.restore(False)[0]["scripts"])
+        self.write(f"{self.tmp}/dotfiles/.p10k.zsh", "x")
+        st, _, out = self.restore(False)
+        self.assertIn("\nterminal_font MesloLGS-NF-Regular\n", self.read(st["scripts"]["macos_settings"]))
+        self.assertIn("no macOS settings", out)
+
+    def test_scripts_are_only_run_after_a_yes(self):
+        st, _, _ = self.restore(False)
+        r = {"dry_run": False, "steps": {"inventory": st}}
+        with mock.patch.object(rm.subprocess, "run") as run:
+            rm.offer_scripts(r, lambda q: False)
+            rm.offer_scripts(dict(r, dry_run=True), lambda q: True)
+            run.assert_not_called()
+            rm.offer_scripts(r, lambda q: "software" in q)
+            run.assert_called_once_with(["/bin/bash", st["scripts"]["software"]])
+
     @unittest.skipUnless(shutil.which("shellcheck"), "shellcheck is not installed")
     def test_scripts_pass_shellcheck(self):
         st, _, _ = self.restore(False)
+        rs.save(f"{self.tmp}/settings.sh", rs.settings_script([("-b", "displaysleep", "5")], {"https": "a.b"}, "F"))
+        st["scripts"]["macos_settings"] = f"{self.tmp}/settings.sh"
         r = subprocess.run(["shellcheck", "-e", "SC1090,SC1091", *st["scripts"].values()], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout)
 
