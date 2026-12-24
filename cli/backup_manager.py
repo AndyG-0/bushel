@@ -1003,25 +1003,44 @@ def parse_smb_url(url):
 
 
 def smb_mounts():
-    """[(host, share, mountpoint)] for mounted SMB volumes."""
+    """[(host, share, mountpoint)] for mounted SMB volumes, without Time Machine's own mounts."""
     rc, out, _ = _run(["mount"], timeout=10)
     mounts = []
     for ln in out.splitlines():
         m = re.match(r"^//(?:[^@/]*@)?([^/]+)/(.+?) on (.+?) \((smbfs|cifs)", ln)
-        if m:
+        if m and not m.group(3).startswith("/Volumes/.timemachine/"):
             mounts.append((m.group(1).lower(), urllib.parse.unquote(m.group(2)).lower(), m.group(3)))
     return mounts
+
+
+def host_addresses(host):
+    """IP addresses of an SMB host; empty when it can't be resolved."""
+    # Finder mounts by Bonjour service name, which has no address of its own: the machine is <name>.local
+    m = re.fullmatch(r"(.+)\._smb\._tcp\.local\.?", urllib.parse.unquote(host), re.IGNORECASE)
+    if m:
+        host = m.group(1).replace(" ", "-") + ".local"
+    try:
+        return {a[4][0] for a in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
+    except (OSError, UnicodeError):
+        return set()
 
 
 def find_smb_mount(info):
     host = info["host"].lower()
     def short(name):
-        # "nas" and "nas.example" are the same machine; IP addresses only match exactly
+        # "nas" and "nas.example" are the same machine
         return name if re.fullmatch(r"[0-9.]+", name) or ":" in name else name.split(".")[0]
 
-    for h, share, mp in smb_mounts():
-        if share == info["share"].lower() and short(h) == short(host):
+    mounts = [(h, mp) for h, share, mp in smb_mounts() if share == info["share"].lower()]
+    for h, mp in mounts:
+        if short(h) == short(host):
             return mp
+    # The same machine can be mounted under another name, e.g. its Bonjour name instead of its IP address
+    wanted = host_addresses(host) if mounts else set()
+    if wanted:
+        for h, mp in mounts:
+            if wanted & host_addresses(h):
+                return mp
     return None
 
 
@@ -1051,6 +1070,11 @@ def mount_smb(info, timeout=SMB_MOUNT_TIMEOUT):
     if rc != 0:
         raise DestinationUnavailable(f"Could not mount {info['host']}/{info['share']}: {errtxt.strip() or rc}")
     mp = find_smb_mount(info)
+    if not mp:
+        # It is mounted, so the only share with this name is the one, unless its host is known to be another machine
+        same = [(h, m) for h, share, m in smb_mounts() if share == info["share"].lower()]
+        if len(same) == 1 and not host_addresses(same[0][0]):
+            mp = same[0][1]
     if not mp:
         raise DestinationUnavailable(f"Mounted {info['host']}/{info['share']} but could not find its mount point")
     return mp
@@ -1086,8 +1110,10 @@ class MountedDestination:
                 if self.notify:
                     self.notify(f"Connecting to {info['host']}/{info['share']} (up to {SMB_MOUNT_TIMEOUT_PROMPT}s). "
                                 "If macOS asks you to sign in, check behind other windows.")
+                before = {m for _, _, m in smb_mounts()}
                 mp = mount_smb(info, SMB_MOUNT_TIMEOUT_PROMPT if self.notify else SMB_MOUNT_TIMEOUT)
-                self._mounted_here = mp
+                if mp not in before:  # macOS reuses a share that is already mounted; that one stays
+                    self._mounted_here = mp
             base = os.path.join(mp, info["subpath"]) if info["subpath"] else mp
         if self.create:
             try:

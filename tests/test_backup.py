@@ -657,11 +657,71 @@ class TestSetupWizard(Sandbox):
 
     def test_smb_ip_hosts_match_exactly(self, _pw, _loaded):
         mounts = [("192.0.2.5", "backups", "/m/ip"), ("nas.example", "backups", "/m/nas")]
-        with mock.patch.object(bm, "smb_mounts", return_value=mounts):
+        with mock.patch.object(bm, "smb_mounts", return_value=mounts), \
+                mock.patch.object(bm.socket, "getaddrinfo", side_effect=OSError("no such host")):
             find = lambda h: bm.find_smb_mount(bm.parse_smb_url(f"smb://{h}/Backups/mac"))  # noqa: E731
             self.assertEqual(find("192.0.2.5"), "/m/ip")
             self.assertIsNone(find("192.0.2.99"))
             self.assertEqual(find("nas"), "/m/nas")
+
+    def test_smb_mount_matches_by_address(self, _pw, _loaded):
+        known = {"nas-example.local": "192.0.2.5", "192.0.2.5": "192.0.2.5", "192.0.2.99": "192.0.2.99"}
+
+        def lookup(host, *_a, **_kw):
+            if host not in known:
+                raise OSError("no such host")
+            return [(2, 1, 6, "", (known[host], 0))]
+
+        def find(host, share, mounts):
+            with mock.patch.object(bm, "smb_mounts", return_value=mounts), \
+                    mock.patch.object(bm.socket, "getaddrinfo", side_effect=lookup) as dns:
+                return bm.find_smb_mount(bm.parse_smb_url(f"smb://{host}/{share}")), dns.call_count
+
+        bonjour = [("nas-example._smb._tcp.local", "backups", "/Volumes/Backups")]
+        self.assertEqual(find("192.0.2.5", "Backups/mac", bonjour)[0], "/Volumes/Backups")
+        self.assertEqual(find("nas-example.local", "Backups", [("192.0.2.5", "backups", "/m/ip")])[0], "/m/ip")
+        self.assertIsNone(find("192.0.2.99", "Backups", bonjour)[0])
+        self.assertIsNone(find("unknown.example", "Backups", bonjour)[0])
+        self.assertEqual(find("192.0.2.5", "Other", bonjour), (None, 0))  # no lookup for another share
+
+    def test_smb_mounts_skip_time_machine(self, _pw, _loaded):
+        src = "//me@NAS-Example._smb._tcp.local/Backups on "
+        out = (f"{src}/Volumes/.timemachine/NAS-Example._smb._tcp.local/0D65/Backups (smbfs, nobrowse)\n"
+               f"{src}/Volumes/Backups (smbfs, nodev, nosuid, mounted by me)\n")
+        with mock.patch.object(bm, "_run", return_value=(0, out, "")):
+            self.assertEqual(bm.smb_mounts(), [("nas-example._smb._tcp.local", "backups", "/Volumes/Backups")])
+
+    def test_smb_share_macos_already_mounted_is_used_and_kept(self, _pw, _loaded):
+        share = os.path.join(self.tmp, "share")
+        os.makedirs(share)
+        dest = bsu.build_destination({"kind": "smb", "target": "smb://nas.example/Backups"})
+        mounted = [("other name._smb._tcp.local", "backups", share)]
+
+        def run(before, after, dns=OSError("no such host")):
+            ran = []
+
+            def fake_run(cmd, **_kw):
+                ran.append(cmd[0])
+                return 0, "", ""
+
+            with mock.patch.object(bm, "smb_mounts", side_effect=lambda: after if "osascript" in ran else before), \
+                    mock.patch.object(bm.socket, "getaddrinfo", side_effect=dns), \
+                    mock.patch.object(bm, "host_reachable", return_value=True), \
+                    mock.patch.object(bm, "_run", side_effect=fake_run):
+                return bm.test_destination(dest), ran
+
+        r, ran = run(mounted, mounted)
+        self.assertTrue(r["ok"], r)
+        self.assertNotIn("diskutil", ran)
+        r, ran = run([], mounted)
+        self.assertTrue(r["ok"], r)
+        self.assertIn("diskutil", ran)  # mounted by Bushel, so unmounted again
+        two = mounted + [("third._smb._tcp.local", "backups", "/Volumes/Backups-1")]
+        self.assertIn("could not find its mount point", run(two, two)[0]["message"])  # can't tell which
+
+        def other_machine(host, *_a, **_kw):
+            return [(2, 1, 6, "", ("192.0.2.5" if host == "nas.example" else "192.0.2.99", 0))]
+        self.assertIn("could not find its mount point", run(mounted, mounted, other_machine)[0]["message"])
 
     def test_smb_mount_timeout_is_explained(self, _pw, _loaded):
         with mock.patch.object(bm, "_run", return_value=(124, "", "timed out")):

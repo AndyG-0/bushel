@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1 - 2026-12-23
+- Backup finds a NAS share that is already mounted under another name, such as its Bonjour name when the destination uses its IP address. It used to stop with "could not find its mount point".
+- A share that was already mounted is never unmounted after a backup, and Time Machine's own mount of a share is not used.
+
 ## 1.2.0 - 2026-12-23
 - Restore looks up manually installed apps in Homebrew and writes a script that installs the ones it has, plus Node (nvm) and SDKMAN versions. The rest are listed to reinstall by hand.
 - Restore writes a separate script for LaunchAgents and the crontab, which shows each one and asks first. Both replace the long list of commands; a dry run shows what they would contain.
