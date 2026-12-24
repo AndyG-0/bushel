@@ -13,7 +13,7 @@ Before erasing the old Mac, `bushel backup run`, `bushel backup verify` and `bus
 3. See what is there: `bushel restore list --from smb://<host>/<share>/<folder>`. `--from` also takes a folder path or a configured destination name. If macOS asks to allow access to a network volume, choose **Allow**.
 4. Preview: add `--dry-run` to `bushel restore --from <source>`. Nothing is changed.
 5. Restore: `bushel restore --from <source>`, and enter the passphrase when asked.
-6. Work through the printed checklist. If something is marked ⚠️ or ⏭ at the top, such as secrets that were not restored, do that first. The checklist names up to three scripts, which the restore offers to run at the end (see [Scripts for the rest](#scripts-for-the-rest)) and lists the apps to reinstall by hand.
+6. Work through the printed checklist. If something is marked ⚠️ or ⏭ at the top, such as secrets that were not restored, do that first. The checklist names up to three scripts, which the restore offers to run at the end (see [Scripts for the rest](#scripts-for-the-rest)) and lists the apps to reinstall by hand. If a GPG key came back, it also gives the commands that are left before GitHub shows your signed commits as Verified (`bushel doctor` checks the same).
 7. Only when the restore is complete, run `bushel backup setup`. A backup made earlier would mirror a half-restored Mac; files missing from it would move to `changed/` and be deleted after the retention period.
 
 The GUI (**💾 Backup & Restore**) and the TUI (screen **[7]**) offer the same restore.

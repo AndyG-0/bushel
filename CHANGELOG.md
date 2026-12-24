@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.1 - 2026-12-24
+- A restored GPG key now comes with what is left to do before GitHub shows signed commits as Verified. Restore puts the commands in its checklist and `bushel doctor` reports them as a warning: tell git which key to sign with and to sign commits and tags, add the commit address to the key when it isn't on it, give gpg a passphrase prompt that works outside a terminal (for a key with a passphrase), and add the key to GitHub, or add it again when GitHub's copy doesn't list the address. Before, the key came back and nothing said it wasn't used. Nothing is changed for you; `git config --global commit.gpgsign false` turns the check off, and SSH signing is left alone.
+
 ## 1.3.0 - 2026-12-24
 - macOS settings are backed up with the inventory and restored: Dock, Finder, appearance, keyboard, trackpad, screenshots, screen saver delay, and Terminal profiles with their font. The values this Mac had are kept in Bushel's state folder. Screen and sleep timeouts and the default browser and mail app go into a new script, because macOS wants your password or approval for them. **Run a backup with this version first: older backups don't contain any of this.**
 - VPN profiles (OpenVPN Connect, Tunnelblick, Viscosity) are backed up in the encrypted bundle, and the Mullvad app's preferences with the app settings.

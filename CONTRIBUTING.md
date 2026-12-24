@@ -47,6 +47,7 @@ bushel/
 │   ├── backup_cli.py           # `bushel backup …` / `bushel restore` subcommands & shared human printers
 │   ├── backup_setup.py         # Setup wizard shared by CLI/TUI/GUI: checklist, atomic apply_setup, prompt flow
 │   ├── restore_manager.py      # Restore: reinstall inventory, place files (*.bushel-pre-restore), unlock secrets
+│   ├── git_signing.py          # Is git set up to sign with the GPG key, and does GitHub have it (restore checklist, doctor)
 │   └── restore_scripts.py      # Finds manual apps in Homebrew; writes the software and background-jobs scripts
 ├── gui/
 │   ├── server.py               # Zero-dependency ThreadingHTTPServer REST API + static asset server

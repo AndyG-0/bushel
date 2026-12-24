@@ -27,6 +27,7 @@ import time
 
 import backup_config as bc
 import backup_manager as bm
+import git_signing
 import macos_settings as ms
 import restore_scripts as rs
 from state_manager import get_default_state_dir
@@ -890,6 +891,15 @@ def glob_ssh_keys():
                   and PRE_RESTORE_SUFFIX not in f)
 
 
+def signing_steps(say):
+    """Checklist lines for a GPG key that came back without git or GitHub set up to use it."""
+    say("🔏 Checking git commit signing…")
+    try:
+        return git_signing.checklist(git_signing.check())
+    except Exception as e:  # a restore must not fail over advice
+        return [f"Git signing could not be checked ({e}); run bushel doctor --quick"]
+
+
 DEFAULT_CHECKLIST = [
     "Sign in: App Store, iCloud, and your apps (browsers, chat, VPN, Office/OneDrive, AI tools)",
     "VPN: Mullvad needs your account number; OpenVPN passwords are not in the backup",
@@ -949,6 +959,8 @@ def restore(cfg, source, machine_id=None, categories=None, dry_run=False, passph
             result["steps"][cat] = st
             if st.get("errors"):
                 result["success"] = False
+    if not dry_run and {"secrets", "dotfiles"} & set(cats):
+        checklist.extend(signing_steps(say))
     if any(s.get("replaced") for s in result["steps"].values()) and not overwrite:
         checklist.append(f"Existing files that differed were kept as *{PRE_RESTORE_SUFFIX}*; review & delete them")
     result["checklist"] = checklist + DEFAULT_CHECKLIST
