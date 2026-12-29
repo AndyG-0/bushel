@@ -894,7 +894,7 @@ class TestSetupWizard(Sandbox):
         gate = threading.Event()
         with mock.patch.object(bm.os, "listdir", side_effect=lambda _p: gate.wait(5)):
             t0 = time.time()
-            msg, dead = bm.probe_share("/Volumes/X", "/Volumes/X/b", True, timeout=0.2)
+            msg, dead = bm.probe_share("/Volumes/X", "/Volumes/X/b", False, timeout=0.2)
         gate.set()
         self.assertLess(time.time() - t0, 2)
         self.assertTrue(dead)
