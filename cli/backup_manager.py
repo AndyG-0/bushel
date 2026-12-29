@@ -38,6 +38,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.parse
@@ -66,6 +67,10 @@ class BackupError(RuntimeError):
 
 class DestinationUnavailable(BackupError):
     """The destination could not be reached/mounted (counts as a missed run)."""
+
+
+class MountFailed(DestinationUnavailable):
+    """macOS refused or failed to mount a share; worth another try after a wait."""
 
 
 class BackupBusy(BackupError):
@@ -1069,12 +1074,23 @@ def find_smb_mount(info):
     return None
 
 
-def host_reachable(host, port=445, timeout=3.0):
+def _oserr_text(e):
+    if isinstance(e, (socket.timeout, TimeoutError)) and not e.strerror:
+        return "no answer"
+    return e.strerror or str(e) or type(e).__name__
+
+
+def reachability(host, port=445, timeout=3.0):
+    """None when the host answers on the port, otherwise the OSError saying why not."""
     try:
         with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
+            return None
+    except OSError as e:
+        return e
+
+
+def host_reachable(host, port=445, timeout=3.0):
+    return reachability(host, port, timeout) is None
 
 
 SMB_MOUNT_TIMEOUT = 90           # unattended
@@ -1093,7 +1109,7 @@ def mount_smb(info, timeout=SMB_MOUNT_TIMEOUT):
             "(reset it with: killall NetAuthSysAgent). You can also mount the share yourself with mount_smbfs; "
             "Bushel uses a share that is already mounted.")
     if rc != 0:
-        raise DestinationUnavailable(f"Could not mount {info['host']}/{info['share']}: {errtxt.strip() or rc}")
+        raise MountFailed(f"Could not mount {info['host']}/{info['share']}: {errtxt.strip() or rc}")
     mp = find_smb_mount(info)
     if not mp:
         # It is mounted, so the only share with this name is the one, unless its host is known to be another machine
@@ -1105,16 +1121,112 @@ def mount_smb(info, timeout=SMB_MOUNT_TIMEOUT):
     return mp
 
 
+SMB_RETRY_DELAYS = (15, 30)   # unattended: after wake the network can take a while to come back
+PROBE_TIMEOUT = 15            # a dead share can hang file calls; past this it is treated as dead
+DEAD_MOUNT_ERRNOS = {errno.ENOTCONN, errno.EIO, errno.ETIMEDOUT, errno.ESTALE, errno.EHOSTDOWN,
+                     errno.EHOSTUNREACH, errno.ENETDOWN, errno.ENETUNREACH}
+
+
+def _with_timeout(fn, timeout):
+    """Run fn in a daemon thread; raises what it raised, or TimeoutError if it doesn't return in time."""
+    box = {}
+
+    def go():
+        try:
+            fn()
+        except BaseException as e:  # noqa: BLE001 - handed back to the caller
+            box["err"] = e
+
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        raise TimeoutError(errno.ETIMEDOUT, f"no answer in {timeout:g}s")
+    if "err" in box:
+        raise box["err"]
+
+
+def probe_share(mp, base, create, timeout=PROBE_TIMEOUT):
+    """Check a mounted share works. Returns None, or (message, dead) where dead means the mount itself is gone."""
+    step = {"what": "read"}
+
+    def go():
+        os.listdir(mp)
+        if create:
+            step["what"] = "create"
+            os.makedirs(base, exist_ok=True)
+            step["what"] = "write"
+            probe = os.path.join(base, f".bushel-write-test-{os.getpid()}")
+            with open(probe, "w") as f:
+                f.write("ok")
+            os.remove(probe)
+        elif not os.path.isdir(base):
+            step["what"] = "missing"
+
+    try:
+        _with_timeout(go, timeout)
+    except OSError as e:
+        dead = isinstance(e, TimeoutError) or e.errno in DEAD_MOUNT_ERRNOS
+        if step["what"] == "read":
+            return f"{mp} does not respond ({_oserr_text(e)})", dead
+        if step["what"] == "create":
+            return f"Cannot create {base}: {e}", dead
+        return f"{base} is not writable ({_oserr_text(e)})", dead
+    if step["what"] == "missing":
+        return f"{base} does not exist", False
+    return None
+
+
+def unmount_dead(mp):
+    """Unmount a share that stopped working, so macOS can connect it again."""
+    if _run(["diskutil", "unmount", mp], timeout=60)[0] != 0:
+        _run(["diskutil", "unmount", "force", mp], timeout=60)
+    return not os.path.ismount(mp)
+
+
+def connect_smb(info, timeout=SMB_MOUNT_TIMEOUT, retry=False):
+    """Mount a share through macOS, which signs in with the password it keeps in the Keychain.
+
+    Returns (mountpoint, direct_error): direct_error is why Bushel's own connection to the host
+    failed when the mount still worked (macOS can refuse a background job the local network).
+    Unattended runs wait and try again, for a Mac that has just woken up.
+    """
+    where = f"{info['host']}/{info['share']}"
+    why = err = None
+    for delay in (0,) + (SMB_RETRY_DELAYS if retry else ()):
+        if delay:
+            time.sleep(delay)
+            mp = find_smb_mount(info)
+            if mp:  # connected meanwhile, e.g. by Finder
+                return mp, None
+        why = reachability(info["host"], info["port"])
+        if why is not None and isinstance(why, (socket.timeout, TimeoutError)):
+            err = None
+            continue  # no answer at all: not on this network (yet), and macOS would only wait too
+        try:
+            return mount_smb(info, timeout), why
+        except MountFailed as e:
+            err = e
+    direct = f"{info['host']} is not reachable on port {info['port']} ({_oserr_text(why)})" if why else ""
+    if err is None:
+        raise DestinationUnavailable(direct or f"Could not connect to {where}")
+    if direct:
+        raise DestinationUnavailable(f"{direct}, and macOS could not connect to it either: {err}") from err
+    raise err
+
+
 class MountedDestination:
     """Context manager resolving a destination to a writable base folder.
 
     For SMB shares that were not already mounted, the share is mounted on
-    entry and unmounted on exit.
+    entry and unmounted on exit. A mounted share that stopped working is
+    unmounted and connected again (and stays mounted afterwards).
     """
 
     def __init__(self, dest, create=True, mount=True, notify=None):
         self.dest, self.create, self.mount, self.notify = dest, create, mount, notify
         self.base = None
+        self.notes = []
         self._mounted_here = None
 
     def __enter__(self):
@@ -1124,33 +1236,56 @@ class MountedDestination:
             m = re.match(r"^(/Volumes/[^/]+)", base)
             if m and not os.path.isdir(m.group(1)):
                 raise DestinationUnavailable(f"Volume {m.group(1)} is not connected")
+            if self.create:
+                try:
+                    os.makedirs(base, exist_ok=True)
+                except OSError as e:
+                    raise DestinationUnavailable(f"Cannot create {base}: {e}") from e
+            elif not os.path.isdir(base):
+                raise DestinationUnavailable(f"{base} does not exist")
+            if not os.access(base, os.W_OK) and self.create:
+                raise DestinationUnavailable(f"{base} is not writable")
         else:
-            info = parse_smb_url(d["url"])
-            mp = find_smb_mount(info)
-            if not mp:
-                if not self.mount:
-                    raise DestinationUnavailable(f"{info['host']}/{info['share']} is not mounted")
-                if not host_reachable(info["host"], info["port"]):
-                    raise DestinationUnavailable(f"{info['host']} is not reachable on port {info['port']}")
-                if self.notify:
-                    self.notify(f"Connecting to {info['host']}/{info['share']} (up to {SMB_MOUNT_TIMEOUT_PROMPT}s). "
-                                "If macOS asks you to sign in, check behind other windows.")
-                before = {m for _, _, m in smb_mounts()}
-                mp = mount_smb(info, SMB_MOUNT_TIMEOUT_PROMPT if self.notify else SMB_MOUNT_TIMEOUT)
-                if mp not in before:  # macOS reuses a share that is already mounted; that one stays
-                    self._mounted_here = mp
-            base = os.path.join(mp, info["subpath"]) if info["subpath"] else mp
-        if self.create:
-            try:
-                os.makedirs(base, exist_ok=True)
-            except OSError as e:
-                raise DestinationUnavailable(f"Cannot create {base}: {e}") from e
-        elif not os.path.isdir(base):
-            raise DestinationUnavailable(f"{base} does not exist")
-        if not os.access(base, os.W_OK) and self.create:
-            raise DestinationUnavailable(f"{base} is not writable")
+            base = self._enter_smb(parse_smb_url(d["url"]))
         self.base = base
         return self
+
+    def _enter_smb(self, info):
+        where = f"{info['host']}/{info['share']}"
+        sub = lambda mp: os.path.join(mp, info["subpath"]) if info["subpath"] else mp  # noqa: E731
+        reconnected = False
+        mp = find_smb_mount(info)
+        if mp:
+            bad = probe_share(mp, sub(mp), self.create)
+            if not bad:
+                return sub(mp)
+            if not self.mount:
+                raise DestinationUnavailable(bad[0])
+            self.notes.append(f"{where} was mounted but did not work ({bad[0]}); connected it again")
+            if self.notify:
+                self.notify(f"{where} is mounted but not working; connecting it again.")
+            if not unmount_dead(mp):
+                raise DestinationUnavailable(f"{bad[0]}; it could not be unmounted to connect it again")
+            reconnected = True
+        elif not self.mount:
+            raise DestinationUnavailable(f"{where} is not mounted")
+        if self.notify:
+            self.notify(f"Connecting to {where} (up to {SMB_MOUNT_TIMEOUT_PROMPT}s). "
+                        "If macOS asks you to sign in, check behind other windows.")
+        before = {m for _, _, m in smb_mounts()}
+        mp, direct = connect_smb(info, SMB_MOUNT_TIMEOUT_PROMPT if self.notify else SMB_MOUNT_TIMEOUT,
+                                 retry=self.notify is None)
+        if direct is not None:
+            self.notes.append(f"{info['host']} did not answer Bushel directly on port {info['port']} "
+                              f"({_oserr_text(direct)}), but macOS connected to it")
+        # macOS reuses a share that is already mounted; that one stays, and so does one the user had
+        if mp not in before and not reconnected:
+            self._mounted_here = mp
+        bad = probe_share(mp, sub(mp), self.create)
+        if bad:
+            self.__exit__(None, None, None)
+            raise DestinationUnavailable(bad[0] + (" (after connecting it again)" if reconnected else ""))
+        return sub(mp)
 
     def __exit__(self, *exc):
         if self._mounted_here:
@@ -1626,6 +1761,8 @@ def backup_destination(cfg, dest, plan, stamp, dry_run=False, progress=None, sta
     cats = [c for c in bc.categories_for_destination(cfg, dest) if c in plan["categories"]]
     result = {"name": dest["name"], "categories": {}, "errors": 0}
     with MountedDestination(dest, create=not dry_run) if not dry_run else _DryDest(dest) as md:
+        for note in getattr(md, "notes", []):
+            say(f"ℹ️ [{dest['name']}] {note}")
         root = machine_root(md.base, mid) if md.base else None
         result["base"] = root
         result["unreadable"] = 0

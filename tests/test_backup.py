@@ -10,16 +10,19 @@ folder destination. No Keychain, launchctl, hdiutil or network is touched
 """
 
 import contextlib
+import errno
 import io
 import json
 import os
 import plistlib
 import shutil
+import socket
 import sqlite3
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import unittest
@@ -685,7 +688,7 @@ class TestSetupWizard(Sandbox):
         dest = bsu.build_destination({"kind": "smb", "target": "smb://nas.example/share/Bushel"})
         notes = []
         with mock.patch.object(bm, "find_smb_mount", return_value=None), \
-                mock.patch.object(bm, "host_reachable", return_value=True), \
+                mock.patch.object(bm, "reachability", return_value=None), \
                 mock.patch.object(bm, "_run", return_value=(0, "", "")), \
                 mock.patch.object(bm, "mount_smb", return_value=share) as mnt:
             r = bsu.test_destination(dest, notify=notes.append, scan=True)
@@ -775,7 +778,7 @@ class TestSetupWizard(Sandbox):
 
             with mock.patch.object(bm, "smb_mounts", side_effect=lambda: after if "osascript" in ran else before), \
                     mock.patch.object(bm.socket, "getaddrinfo", side_effect=dns), \
-                    mock.patch.object(bm, "host_reachable", return_value=True), \
+                    mock.patch.object(bm, "reachability", return_value=None), \
                     mock.patch.object(bm, "_run", side_effect=fake_run):
                 return bm.test_destination(dest), ran
 
@@ -796,6 +799,106 @@ class TestSetupWizard(Sandbox):
         with mock.patch.object(bm, "_run", return_value=(124, "", "timed out")):
             with self.assertRaisesRegex(bm.DestinationUnavailable, "behind other windows"):
                 bm.mount_smb(bm.parse_smb_url("smb://nas.example/share"))
+
+    def _smb(self, url="smb://nas.example/Backups/mac"):
+        return bsu.build_destination({"kind": "smb", "target": url})
+
+    def test_smb_mounts_even_when_direct_check_fails(self, _pw, _loaded):
+        share = os.path.join(self.tmp, "share")
+        os.makedirs(share)
+        refused = OSError(errno.EHOSTUNREACH, "No route to host")
+        with mock.patch.object(bm, "find_smb_mount", return_value=None), \
+                mock.patch.object(bm, "smb_mounts", return_value=[]), \
+                mock.patch.object(bm, "reachability", return_value=refused), \
+                mock.patch.object(bm, "_run", return_value=(0, "", "")), \
+                mock.patch.object(bm, "mount_smb", return_value=share) as mnt:
+            with bm.MountedDestination(self._smb()) as md:
+                self.assertEqual(md.base, os.path.join(share, "mac"))
+                self.assertIn("No route to host", md.notes[0])
+            mnt.assert_called_once()
+        with mock.patch.object(bm, "find_smb_mount", return_value=None), \
+                mock.patch.object(bm, "smb_mounts", return_value=[]), \
+                mock.patch.object(bm, "reachability", return_value=refused), \
+                mock.patch.object(bm.time, "sleep"), \
+                mock.patch.object(bm, "mount_smb", side_effect=bm.MountFailed("Could not mount: -36")) as mnt:
+            with self.assertRaisesRegex(bm.DestinationUnavailable, "No route to host.*Could not mount"):
+                bm.MountedDestination(self._smb()).__enter__()
+            self.assertEqual(mnt.call_count, 3)
+
+    def test_smb_unattended_retries_after_wake(self, _pw, _loaded):
+        share = os.path.join(self.tmp, "share")
+        os.makedirs(share)
+        fails = [bm.MountFailed("Could not mount: -36")] * 2 + [share]
+        with mock.patch.object(bm, "find_smb_mount", return_value=None), \
+                mock.patch.object(bm, "smb_mounts", return_value=[]), \
+                mock.patch.object(bm, "reachability", return_value=None), \
+                mock.patch.object(bm.time, "sleep") as sleep, \
+                mock.patch.object(bm, "mount_smb", side_effect=fails) as mnt:
+            mp, direct = bm.connect_smb(bm.parse_smb_url("smb://nas.example/Backups"), retry=True)
+        self.assertEqual((mp, direct, mnt.call_count), (share, None, 3))
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], list(bm.SMB_RETRY_DELAYS))
+        # Interactive: one try. A timed-out sign-in is never retried.
+        with mock.patch.object(bm, "reachability", return_value=None), \
+                mock.patch.object(bm, "mount_smb", side_effect=bm.MountFailed("no")) as mnt:
+            with self.assertRaises(bm.MountFailed):
+                bm.connect_smb(bm.parse_smb_url("smb://nas.example/Backups"))
+            self.assertEqual(mnt.call_count, 1)
+        with mock.patch.object(bm, "find_smb_mount", return_value=None), \
+                mock.patch.object(bm, "reachability", return_value=None), \
+                mock.patch.object(bm.time, "sleep"), \
+                mock.patch.object(bm, "_run", return_value=(124, "", "timed out")) as run:
+            with self.assertRaisesRegex(bm.DestinationUnavailable, "behind other windows"):
+                bm.connect_smb(bm.parse_smb_url("smb://nas.example/Backups"), retry=True)
+            self.assertEqual(run.call_count, 1)
+
+    def test_smb_no_answer_is_not_mounted(self, _pw, _loaded):
+        # Away from home the NAS doesn't answer at all: don't make macOS wait for it too
+        with mock.patch.object(bm, "find_smb_mount", return_value=None), \
+                mock.patch.object(bm, "reachability", return_value=socket.timeout("timed out")), \
+                mock.patch.object(bm.time, "sleep"), \
+                mock.patch.object(bm, "mount_smb") as mnt:
+            with self.assertRaisesRegex(bm.DestinationUnavailable, "not reachable on port 445 \\(no answer\\)"):
+                bm.connect_smb(bm.parse_smb_url("smb://nas.example/Backups"), retry=True)
+        mnt.assert_not_called()
+
+    def test_smb_stale_mount_is_connected_again(self, _pw, _loaded):
+        stale, fresh = os.path.join(self.tmp, "stale"), os.path.join(self.tmp, "fresh")
+        os.makedirs(fresh)
+        ran = []
+
+        def fake_run(cmd, **_kw):
+            ran.append(cmd)
+            return 0, "", ""
+
+        with mock.patch.object(bm, "find_smb_mount", return_value=stale), \
+                mock.patch.object(bm, "smb_mounts", return_value=[]), \
+                mock.patch.object(bm, "reachability", return_value=None), \
+                mock.patch.object(bm.os.path, "ismount", return_value=False), \
+                mock.patch.object(bm, "_run", side_effect=fake_run), \
+                mock.patch.object(bm, "mount_smb", return_value=fresh) as mnt:
+            with bm.MountedDestination(self._smb()) as md:
+                self.assertEqual(md.base, os.path.join(fresh, "mac"))
+                self.assertIn("connected it again", md.notes[0])
+        mnt.assert_called_once()
+        self.assertEqual(ran, [["diskutil", "unmount", stale]])  # and not again on exit: it was the user's
+
+    def test_smb_stale_mount_dry_run_never_unmounts(self, _pw, _loaded):
+        with mock.patch.object(bm, "find_smb_mount", return_value=os.path.join(self.tmp, "gone")), \
+                mock.patch.object(bm, "_run") as run, mock.patch.object(bm, "mount_smb") as mnt:
+            with self.assertRaisesRegex(bm.DestinationUnavailable, "does not respond"):
+                bm.MountedDestination(self._smb(), create=False, mount=False).__enter__()
+        run.assert_not_called()
+        mnt.assert_not_called()
+
+    def test_hanging_share_is_dead(self, _pw, _loaded):
+        gate = threading.Event()
+        with mock.patch.object(bm.os, "listdir", side_effect=lambda _p: gate.wait(5)):
+            t0 = time.time()
+            msg, dead = bm.probe_share("/Volumes/X", "/Volumes/X/b", False, timeout=0.2)
+        gate.set()
+        self.assertLess(time.time() - t0, 2)
+        self.assertTrue(dead)
+        self.assertIn("no answer", msg)
 
     def test_launcher_prefers_global_install(self, _pw, _loaded):
         self.assertEqual(bs.bushel_launcher(), os.path.join(bs.WORKSPACE_DIR, "bushel"))
