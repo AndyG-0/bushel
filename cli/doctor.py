@@ -154,14 +154,18 @@ def check_runs(r, cfg, state):
         cid, title = f"runs:{d['name']}", f"Last backup to {d['name']}"
         last = bm.parse_iso(s.get("last_success"))
         msg = s.get("message", "")
+        fix = "bushel backup run"
+        if "No route to host" in msg:
+            fix = (f"{fix}. If the NAS answers from Terminal, macOS may be keeping the scheduled backup off the "
+                   "local network: allow it in System Settings → Privacy & Security → Local Network")
         if last is None:
             what = f"Last attempt was {s['status']}: {msg}" if s.get("status") else "It has never run."
-            r.add(cid, title, FAIL, f"No complete backup yet. {what}", "bushel backup run")
+            r.add(cid, title, FAIL, f"No complete backup yet. {what}", fix)
         elif overdue(cfg, s, now):
-            r.add(cid, title, FAIL, f"Last complete backup {_age(last, now)}. {msg}".strip(), "bushel backup run")
+            r.add(cid, title, FAIL, f"Last complete backup {_age(last, now)}. {msg}".strip(), fix)
         elif s.get("status") != "ok":
             r.add(cid, title, WARN, f"Last complete backup {_age(last, now)}, then {s.get('status')}: {msg}",
-                  "bushel backup run")
+                  fix)
         else:
             r.add(cid, title, OK, f"Complete, {_age(last, now)}")
 

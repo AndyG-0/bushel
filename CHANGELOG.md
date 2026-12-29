@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.2 - 2026-12-28
+- Backup connects to the NAS again when the share has dropped or stopped working, with the password macOS keeps in the Keychain. A share that is still mounted but no longer answers, for example after sleep, is unmounted and mounted again. Scheduled runs wait and try again for about a minute after the Mac wakes up. Before, backup stopped with "not reachable on port 445" or "is not writable" until you mounted the share yourself.
+- When Bushel's own check can't reach the NAS, backup still asks macOS to connect, because macOS can keep a scheduled job off the local network even when the NAS is there. If both fail, the message gives both reasons, and `bushel doctor` points to the Local Network setting.
+
 ## 1.3.1 - 2026-12-24
 - A restored GPG key now comes with what is left to do before GitHub shows signed commits as Verified. Restore puts the commands in its checklist and `bushel doctor` reports them as a warning: tell git which key to sign with and to sign commits and tags, add the commit address to the key when it isn't on it, give gpg a passphrase prompt that works outside a terminal (for a key with a passphrase), and add the key to GitHub, or add it again when GitHub's copy doesn't list the address. Before, the key came back and nothing said it wasn't used. Nothing is changed for you; `git config --global commit.gpgsign false` turns the check off, and SSH signing is left alone.
 
